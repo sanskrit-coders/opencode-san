@@ -1,5 +1,6 @@
+import { Schema } from "effect";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { Command, Plugin, Style, TitlebarItem, type DialogHandle } from "@opencode/plugin/gui";
+import { Command, Plugin, Store, Style, TitlebarItem, type DialogHandle } from "@opencode/plugin/gui";
 import {
   SessionSearchRpc,
   type SearchSessionsOutput,
@@ -12,8 +13,21 @@ const STYLES = `
   display: flex;
   flex-direction: column;
   gap: 10px;
-  height: min(72vh, 680px);
-  min-height: 380px;
+  height: min(74vh, 700px);
+  min-height: 400px;
+}
+.oss-nav-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid color-mix(in oklch, currentColor 12%, transparent);
+  padding-bottom: 8px;
+}
+.oss-nav-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 .oss-toolbar {
   display: flex;
@@ -22,8 +36,8 @@ const STYLES = `
   gap: 8px;
 }
 .oss-search-wrap {
-  flex: 1 1 280px;
-  min-width: 220px;
+  flex: 1 1 260px;
+  min-width: 200px;
 }
 .oss-controls {
   display: flex;
@@ -37,7 +51,18 @@ const STYLES = `
   justify-content: space-between;
   gap: 8px;
   font-size: 12px;
-  opacity: 0.72;
+  opacity: 0.74;
+  flex-wrap: wrap;
+}
+.oss-bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklch, #3b82f6 35%, transparent);
+  background: color-mix(in oklch, #3b82f6 10%, transparent);
+  font-size: 12.5px;
 }
 .oss-body {
   display: flex;
@@ -87,25 +112,46 @@ const STYLES = `
   opacity: 0.6;
   margin-bottom: 4px;
 }
+.oss-row-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+.oss-row-wrap:hover {
+  background: color-mix(in oklch, currentColor 6%, transparent);
+}
+.oss-row-wrap[data-active="true"] {
+  background: color-mix(in oklch, currentColor 10%, transparent);
+  border-color: color-mix(in oklch, currentColor 20%, transparent);
+}
+.oss-check-wrap {
+  padding-top: 8px;
+  padding-left: 4px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+.oss-check {
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+  accent-color: #3b82f6;
+}
 .oss-row {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 9px 11px;
-  border-radius: 8px;
-  border: 1px solid transparent;
+  padding: 4px 6px;
+  border: none;
   cursor: pointer;
   text-align: left;
   background: transparent;
   color: inherit;
-  width: 100%;
-}
-.oss-row:hover {
-  background: color-mix(in oklch, currentColor 6%, transparent);
-}
-.oss-row[data-active="true"] {
-  background: color-mix(in oklch, currentColor 10%, transparent);
-  border-color: color-mix(in oklch, currentColor 20%, transparent);
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .oss-row-top {
   display: flex;
@@ -158,6 +204,11 @@ const STYLES = `
   border-color: color-mix(in oklch, #3b82f6 38%, transparent);
   background: color-mix(in oklch, #3b82f6 10%, transparent);
 }
+.oss-badge-model {
+  font-family: monospace;
+  font-size: 10.5px;
+  opacity: 0.9;
+}
 .oss-row-title {
   font-size: 13.5px;
   font-weight: 550;
@@ -178,14 +229,14 @@ const STYLES = `
   gap: 6px;
   flex-wrap: wrap;
   font-size: 11.5px;
-  opacity: 0.7;
+  opacity: 0.74;
 }
 .oss-dir {
   font-family: monospace;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 420px;
+  max-width: 340px;
 }
 .oss-badge {
   display: inline-flex;
@@ -230,6 +281,11 @@ const STYLES = `
   margin-left: 7px;
   border-left: 1px solid color-mix(in oklch, currentColor 14%, transparent);
 }
+.oss-tree-hdr-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
 .oss-tree-hdr {
   display: flex;
   align-items: center;
@@ -241,7 +297,7 @@ const STYLES = `
   color: inherit;
   cursor: pointer;
   text-align: left;
-  width: 100%;
+  flex: 1 1 auto;
   font-size: 12.5px;
   font-weight: 600;
 }
@@ -264,17 +320,150 @@ const STYLES = `
   opacity: 0.65;
   font-variant-numeric: tabular-nums;
 }
+.oss-group-card {
+  border: 1px solid color-mix(in oklch, currentColor 14%, transparent);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: color-mix(in oklch, currentColor 2.5%, transparent);
+}
+.oss-group-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.oss-group-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.oss-group-pill {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+}
+.oss-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 16px;
+  border-left: 2px solid color-mix(in oklch, currentColor 14%, transparent);
+}
+.oss-group-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+.oss-group-item:hover {
+  background: color-mix(in oklch, currentColor 5%, transparent);
+}
+.oss-group-item-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  padding: 0;
+}
 `;
 
+const GROUP_COLORS = [
+  { id: "blue", label: "Steel", hex: "#3b82f6" },
+  { id: "green", label: "Sage", hex: "#22c55e" },
+  { id: "orange", label: "Copper", hex: "#f97316" },
+  { id: "purple", label: "Iris", hex: "#8b5cf6" },
+  { id: "pink", label: "Rose", hex: "#ec4899" },
+  { id: "amber", label: "Amber", hex: "#eab308" },
+] as const;
+
+function colorHex(id: string): string {
+  return GROUP_COLORS.find((c) => c.id === id)?.hex ?? GROUP_COLORS[0].hex;
+}
+
+function nextColor(id: string): string {
+  const idx = GROUP_COLORS.findIndex((c) => c.id === id);
+  return GROUP_COLORS[(idx + 1) % GROUP_COLORS.length].id;
+}
+
+const OpenTabSchema = Schema.Struct({
+  server: Schema.String,
+  id: Schema.String,
+});
+
+const BookmarkedSessionSchema = Schema.Struct({
+  server: Schema.String,
+  id: Schema.String,
+  title: Schema.String,
+  directory: Schema.String,
+});
+
+const BookmarkGroupSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  color: Schema.String,
+  updatedAt: Schema.Number,
+  sessions: Schema.Array(BookmarkedSessionSchema),
+});
+
+interface MutableBookmarkGroup {
+  id: string;
+  name: string;
+  color: string;
+  updatedAt: number;
+  sessions: Array<{
+    server: string;
+    id: string;
+    title: string;
+    directory: string;
+  }>;
+}
+
+type BookmarkedSession = typeof BookmarkedSessionSchema.Type;
+
+const definition = Plugin.define({
+  stores: {
+    sessionTabs: Store.global(
+      Schema.Struct({
+        open: Schema.Array(OpenTabSchema),
+        activeId: Schema.String,
+      }),
+      { open: [], activeId: "" },
+    ),
+    bookmarks: Store.global(
+      Schema.Struct({
+        groups: Schema.Array(BookmarkGroupSchema),
+      }),
+      { groups: [] },
+    ),
+  },
+});
+
 interface TreeDay {
-  readonly key: string; // YY/MM/DD
+  readonly key: string;
   readonly dd: string;
   readonly weekday: string;
   readonly items: readonly SessionSearchItem[];
 }
 
 interface TreeMonth {
-  readonly key: string; // YY/MM
+  readonly key: string;
   readonly mm: string;
   readonly monthName: string;
   readonly days: readonly TreeDay[];
@@ -282,7 +471,7 @@ interface TreeMonth {
 }
 
 interface TreeYear {
-  readonly key: string; // YY
+  readonly key: string;
   readonly yy: string;
   readonly fullYear: string;
   readonly months: readonly TreeMonth[];
@@ -396,21 +585,142 @@ function shortDir(dir: string): string {
   return dir.replace(/^\/home\/[^/]+/, "~");
 }
 
+function shortModel(model: string): string {
+  if (!model) return "";
+  const slash = model.indexOf("/");
+  return slash >= 0 ? model.slice(slash + 1) : model;
+}
+
 export default Plugin.define({
+  ...definition,
   setup(ctx) {
     ctx.add(Style, STYLES);
 
-    let activeDialog: DialogHandle | undefined;
+    const getBuiltinServerId = () =>
+      ctx.servers.list().find((id) => ctx.servers.get(id)?.builtin) ?? "sidecar";
 
-    const openSessionInDesktop = (sessionId: string) => {
-      const serverId =
-        ctx.servers
-          .list()
-          .find((id) => ctx.servers.get(id)?.builtin) ?? "sidecar";
-      ctx.tabs.open({ server: serverId, id: sessionId }, { focus: true });
+    // Remember and reopen open session tabs across GUI restarts/starts.
+    let restoredOnStartup = false;
+    let lastRecordedKey = "";
+    createEffect(() => {
+      if (!ctx.layout.ready() || !ctx.stores.sessionTabs.ready()) return;
+      const servers = ctx.servers.list();
+      if (servers.length === 0) return;
+
+      const currentTabs = ctx.tabs.list();
+      if (!restoredOnStartup) {
+        restoredOnStartup = true;
+        const saved = ctx.stores.sessionTabs.value;
+        if (saved.open.length > 0) {
+          const alreadyOpen = new Set(
+            currentTabs.map((t) => t.session?.id).filter((id): id is string => Boolean(id)),
+          );
+          const builtin = getBuiltinServerId();
+          for (const entry of saved.open) {
+            if (alreadyOpen.has(entry.id)) continue;
+            const serverId = ctx.servers.get(entry.server) ? entry.server : builtin;
+            ctx.tabs.open(
+              { server: serverId, id: entry.id },
+              { focus: saved.activeId === entry.id },
+            );
+          }
+          // Skip recording until the restored tabs settle in ctx.tabs.list().
+          return;
+        }
+      }
+
+      const openSessions: Array<{ server: string; id: string }> = [];
+      let activeId = "";
+      for (const tab of currentTabs) {
+        if (!tab.session) continue;
+        openSessions.push({ server: tab.session.server.id, id: tab.session.id });
+        if (tab.active) activeId = tab.session.id;
+      }
+      const nextKey = JSON.stringify({ open: openSessions, activeId });
+      if (nextKey !== lastRecordedKey) {
+        lastRecordedKey = nextKey;
+        ctx.stores.sessionTabs.set({ open: openSessions, activeId });
+      }
+    });
+
+    const openSessionsList = (
+      sessions: readonly { readonly server?: string; readonly id: string }[],
+      replaceExisting = false,
+    ) => {
+      if (sessions.length === 0) return;
+      const builtin = getBuiltinServerId();
+      if (replaceExisting) {
+        const keep = new Set(sessions.map((s) => s.id));
+        for (const tab of ctx.tabs.list()) {
+          if (tab.session && !keep.has(tab.session.id)) {
+            ctx.tabs.close(tab.key);
+          }
+        }
+      }
+      sessions.forEach((s, idx) => {
+        const srv = s.server && ctx.servers.get(s.server) ? s.server : builtin;
+        ctx.tabs.open({ server: srv, id: s.id }, { focus: idx === sessions.length - 1 });
+      });
     };
 
-    const openSearchDialog = () => {
+    const getCurrentOpenBookmarkedSessions = (): BookmarkedSession[] => {
+      const builtin = getBuiltinServerId();
+      const serverData = ctx.servers.get(builtin)?.data;
+      const out: BookmarkedSession[] = [];
+      const seen = new Set<string>();
+      for (const tab of ctx.tabs.list()) {
+        if (!tab.session || seen.has(tab.session.id)) continue;
+        seen.add(tab.session.id);
+        const data = ctx.servers.get(tab.session.server.id)?.data ?? serverData;
+        const info = data?.session.get(tab.session.id);
+        out.push({
+          server: tab.session.server.id,
+          id: tab.session.id,
+          title: info?.title?.trim() || tab.session.id,
+          directory: tab.session.location?.directory || info?.location?.directory || "",
+        });
+      }
+      return out;
+    };
+
+    const createBookmarkGroup = async (
+      sessions: readonly BookmarkedSession[],
+      defaultName?: string,
+    ): Promise<boolean> => {
+      if (sessions.length === 0) {
+        ctx.toast.show({ variant: "default", title: "No sessions selected to bookmark" });
+        return false;
+      }
+      const name = await ctx.dialogs.prompt({
+        title: "Bookmark tab group",
+        description: `Save ${sessions.length} session${sessions.length === 1 ? "" : "s"} into a Chrome-style tab group`,
+        placeholder: "e.g. vedAH-svara, rAmAnujIyam-OCR, opencode-san",
+        value: defaultName,
+        submit: "Save group",
+      });
+      if (!name) return false;
+      const color = GROUP_COLORS[ctx.stores.bookmarks.value.groups.length % GROUP_COLORS.length].id;
+      const newGroup: MutableBookmarkGroup = {
+        id: `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        name: name.trim(),
+        color,
+        updatedAt: Date.now(),
+        sessions: sessions.map((s) => ({ ...s })),
+      };
+      ctx.stores.bookmarks.update((draft) => {
+        draft.groups.unshift(newGroup);
+      });
+      ctx.toast.show({
+        variant: "success",
+        title: `Saved tab group "${newGroup.name}"`,
+        description: `${sessions.length} session${sessions.length === 1 ? "" : "s"}`,
+      });
+      return true;
+    };
+
+    let activeDialog: DialogHandle | undefined;
+
+    const openSearchDialog = (initialView: "sessions" | "bookmarks" = "sessions") => {
       if (activeDialog) {
         activeDialog.close();
         activeDialog = undefined;
@@ -418,12 +728,9 @@ export default Plugin.define({
 
       const currentDir = ctx.sessions.current()?.directory;
       const ui = ctx.ui;
-      const getBuiltinServerId = () =>
-        ctx.servers
-          .list()
-          .find((id) => ctx.servers.get(id)?.builtin) ?? "sidecar";
 
       const handle = ctx.dialogs.open((dialog) => {
+        const [viewMode, setViewMode] = createSignal<"sessions" | "bookmarks">(initialView);
         const [query, setQuery] = createSignal("");
         const [scopeCurrentDir, setScopeCurrentDir] = createSignal(false);
         const [includeArchived, setIncludeArchived] = createSignal(false);
@@ -433,6 +740,7 @@ export default Plugin.define({
         const [refreshing, setRefreshing] = createSignal(false);
         const [error, setError] = createSignal<string | null>(null);
         const [selectedSessionId, setSelectedSessionId] = createSignal<string | undefined>(undefined);
+        const [checkedIds, setCheckedIds] = createSignal<Set<string>>(new Set());
         const [showPrompts, setShowPrompts] = createSignal(false);
         const [promptsLoading, setPromptsLoading] = createSignal(false);
         const [prompts, setPrompts] = createSignal<readonly SessionPromptEntry[]>([]);
@@ -482,6 +790,7 @@ export default Plugin.define({
 
         const items = createMemo(() => result()?.items ?? []);
         const tree = createMemo(() => buildDateTree(items()));
+        const bookmarkGroups = createMemo(() => ctx.stores.bookmarks.value.groups);
 
         const defaultExpandedKeys = createMemo(() => {
           const keys = new Set<string>();
@@ -535,6 +844,34 @@ export default Plugin.define({
           return (sid ? vis.find((i) => i.sessionId === sid) : undefined) ?? vis[0] ?? items()[0];
         });
 
+        const checkedSessions = createMemo(() => {
+          const set = checkedIds();
+          return items().filter((i) => set.has(i.sessionId));
+        });
+
+        const toggleCheck = (sessionId: string) => {
+          setCheckedIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(sessionId)) next.delete(sessionId);
+            else next.add(sessionId);
+            return next;
+          });
+        };
+
+        const toggleCheckMany = (sessionIds: readonly string[]) => {
+          if (sessionIds.length === 0) return;
+          setCheckedIds((prev) => {
+            const next = new Set(prev);
+            const allChecked = sessionIds.every((id) => next.has(id));
+            if (allChecked) {
+              for (const id of sessionIds) next.delete(id);
+            } else {
+              for (const id of sessionIds) next.add(id);
+            }
+            return next;
+          });
+        };
+
         const runSearch = async (q: string, curDirOnly: boolean, archived: boolean, lim: number) => {
           const seq = ++searchSeq;
           setLoading(true);
@@ -580,7 +917,7 @@ export default Plugin.define({
         createEffect(() => {
           const preview = showPrompts();
           const item = selectedItem();
-          if (!preview || !item) {
+          if (!preview || !item || viewMode() !== "sessions") {
             setPrompts([]);
             return;
           }
@@ -605,8 +942,30 @@ export default Plugin.define({
         const openSelected = (item?: SessionSearchItem) => {
           const target = item ?? selectedItem();
           if (!target) return;
-          openSessionInDesktop(target.sessionId);
+          openSessionsList([{ id: target.sessionId }]);
           dialog.close();
+        };
+
+        const openChecked = () => {
+          const list = checkedSessions();
+          if (list.length === 0) return;
+          openSessionsList(list.map((s) => ({ id: s.sessionId })));
+          dialog.close();
+        };
+
+        const bookmarkChecked = async () => {
+          const list = checkedSessions();
+          if (list.length === 0) return;
+          const builtin = getBuiltinServerId();
+          const ok = await createBookmarkGroup(
+            list.map((s) => ({
+              server: builtin,
+              id: s.sessionId,
+              title: s.title,
+              directory: s.directory,
+            })),
+          );
+          if (ok) setCheckedIds(new Set<string>());
         };
 
         const handleRefresh = async () => {
@@ -620,6 +979,7 @@ export default Plugin.define({
         };
 
         const handleKeyDown = (e: KeyboardEvent) => {
+          if (viewMode() !== "sessions") return;
           const list = visibleItems();
           if (e.key === "ArrowDown") {
             e.preventDefault();
@@ -638,332 +998,597 @@ export default Plugin.define({
             listEl?.querySelector(`[data-session-id="${prev.sessionId}"]`)?.scrollIntoView({ block: "nearest" });
           } else if (e.key === "Enter" && !e.isComposing) {
             e.preventDefault();
-            openSelected();
+            if (checkedIds().size > 0) openChecked();
+            else openSelected();
           }
         };
 
         return (
           <ui.Dialog
-            title="All sessions & user prompts"
-            description="Search titles, directories, session IDs, and every prompt you sent. Click or press Enter to open."
+            title="All sessions, prompts & tab groups"
+            description="Search titles, directories, and user prompts; select multiple sessions; or save Chrome-style bookmarked tab groups."
             size="x-large"
             footer={
               <div style={{ display: "flex", gap: "8px", width: "100%", "justify-content": "space-between", "align-items": "center" }}>
                 <span style={{ "font-size": "12px", opacity: "0.68" }}>
-                  ↑/↓ navigate · Enter open · Esc close
+                  ↑/↓ navigate · Enter open · Checkboxes for multi-open · Esc close
                 </span>
                 <div style={{ display: "flex", gap: "8px" }}>
-                  <ui.Button
-                    variant="ghost"
-                    onClick={() => setShowPrompts((v) => !v)}
-                  >
-                    {showPrompts() ? "Hide prompts pane" : "Inspect prompts"}
-                  </ui.Button>
+                  <Show when={viewMode() === "sessions"}>
+                    <ui.Button
+                      variant="ghost"
+                      onClick={() => setShowPrompts((v) => !v)}
+                    >
+                      {showPrompts() ? "Hide prompts pane" : "Inspect prompts"}
+                    </ui.Button>
+                  </Show>
                   <ui.Button variant="neutral" onClick={dialog.close}>
                     Close
                   </ui.Button>
-                  <ui.Button
-                    variant="contrast"
-                    disabled={!selectedItem()}
-                    onClick={() => openSelected()}
+                  <Show
+                    when={checkedIds().size > 0}
+                    fallback={
+                      <Show when={viewMode() === "sessions"}>
+                        <ui.Button
+                          variant="contrast"
+                          disabled={!selectedItem()}
+                          onClick={() => openSelected()}
+                        >
+                          Open session
+                        </ui.Button>
+                      </Show>
+                    }
                   >
-                    Open session
-                  </ui.Button>
+                    <ui.Button variant="contrast" onClick={openChecked}>
+                      Open {checkedIds().size} selected
+                    </ui.Button>
+                  </Show>
                 </div>
               </div>
             }
           >
             <div class="oss-root" onKeyDown={handleKeyDown}>
-              <div class="oss-toolbar">
-                <div class="oss-search-wrap">
-                  <ui.TextInput
-                    label="Search sessions and prompts"
-                    placeholder="Search titles, your prompts, folder path, or ses_... ID (leave empty to browse)"
-                    type="search"
-                    value={query()}
-                    onInput={(v) => {
-                      setToggles({});
-                      setLimit(500);
-                      setQuery(v);
-                    }}
-                    autofocus
-                  />
+              <div class="oss-nav-tabs">
+                <div class="oss-nav-pills">
+                  <ui.Button
+                    size="small"
+                    variant={viewMode() === "sessions" ? "contrast" : "ghost"}
+                    onClick={() => setViewMode("sessions")}
+                  >
+                    Sessions (YY/MM/DD)
+                  </ui.Button>
+                  <ui.Button
+                    size="small"
+                    variant={viewMode() === "bookmarks" ? "contrast" : "ghost"}
+                    icon="pin"
+                    onClick={() => setViewMode("bookmarks")}
+                  >
+                    Bookmarked tab groups ({bookmarkGroups().length})
+                  </ui.Button>
                 </div>
-                <div class="oss-controls">
-                  <Show when={currentDir}>
+                <ui.Button
+                  size="small"
+                  variant="neutral"
+                  icon="plus"
+                  onClick={() => void createBookmarkGroup(getCurrentOpenBookmarkedSessions())}
+                >
+                  Bookmark open tabs ({getCurrentOpenBookmarkedSessions().length})
+                </ui.Button>
+              </div>
+
+              <Show when={viewMode() === "sessions"}>
+                <div class="oss-toolbar">
+                  <div class="oss-search-wrap">
+                    <ui.TextInput
+                      label="Search sessions and prompts"
+                      placeholder="Search titles, your prompts, folder path, or ses_... ID (leave empty to browse)"
+                      type="search"
+                      value={query()}
+                      onInput={(v) => {
+                        setToggles({});
+                        setLimit(500);
+                        setQuery(v);
+                      }}
+                      autofocus
+                    />
+                  </div>
+                  <div class="oss-controls">
+                    <Show when={currentDir}>
+                      <ui.Button
+                        size="small"
+                        variant={scopeCurrentDir() ? "contrast" : "neutral"}
+                        onClick={() => setScopeCurrentDir((v) => !v)}
+                      >
+                        {scopeCurrentDir() ? "Current folder" : "All projects"}
+                      </ui.Button>
+                    </Show>
                     <ui.Button
                       size="small"
-                      variant={scopeCurrentDir() ? "contrast" : "neutral"}
+                      variant={includeArchived() ? "contrast" : "neutral"}
+                      onClick={() => setIncludeArchived((v) => !v)}
+                    >
+                      {includeArchived() ? "Archived: shown" : "Archived: hidden"}
+                    </ui.Button>
+                    <ui.Button
+                      size="small"
+                      variant="ghost"
                       onClick={() => {
-                        setScopeCurrentDir((v) => !v);
+                        setToggles({});
+                        setAllMode((m) => (m === "expanded" ? "collapsed" : "expanded"));
                       }}
                     >
-                      {scopeCurrentDir() ? "Current folder" : "All projects"}
+                      {allMode() === "expanded" ? "Collapse all" : "Expand all"}
                     </ui.Button>
-                  </Show>
-                  <ui.Button
-                    size="small"
-                    variant={includeArchived() ? "contrast" : "neutral"}
-                    onClick={() => {
-                      setIncludeArchived((v) => !v);
-                    }}
-                  >
-                    {includeArchived() ? "Archived: shown" : "Archived: hidden"}
-                  </ui.Button>
-                  <ui.Button
-                    size="small"
-                    variant="ghost"
-                    onClick={() => {
-                      setToggles({});
-                      setAllMode((m) => (m === "expanded" ? "collapsed" : "expanded"));
-                    }}
-                  >
-                    {allMode() === "expanded" ? "Collapse all" : "Expand all"}
-                  </ui.Button>
-                  <ui.Button
-                    size="small"
-                    variant="ghost"
-                    icon="refresh"
-                    busy={refreshing()}
-                    onClick={() => void handleRefresh()}
-                  >
-                    Refresh
-                  </ui.Button>
-                </div>
-              </div>
-
-              <div class="oss-meta-bar">
-                <span>
-                  <Show when={result()} fallback="Indexing sessions…">
-                    {(r) =>
-                      `Showing ${r().items.length} of ${r().total} matches (${r().indexedSessions} sessions · ${r().indexedPrompts} user prompts indexed)`
-                    }
-                  </Show>
-                </span>
-                <Show when={loading()}>
-                  <ui.Loader size="small" />
-                </Show>
-              </div>
-
-              <Show when={error()}>
-                {(msg) => (
-                  <div class="oss-empty">
-                    Failed to search sessions: {msg()}
+                    <ui.Button
+                      size="small"
+                      variant="ghost"
+                      icon="refresh"
+                      busy={refreshing()}
+                      onClick={() => void handleRefresh()}
+                    >
+                      Refresh
+                    </ui.Button>
                   </div>
-                )}
-              </Show>
+                </div>
 
-              <div class="oss-body">
-                <div class="oss-list" ref={listEl}>
-                  <Show
-                    when={!loading() || items().length > 0}
-                    fallback={
-                      <div class="oss-empty">
-                        <ui.Loader size="normal" />
-                      </div>
-                    }
-                  >
+                <Show when={checkedIds().size > 0}>
+                  <div class="oss-bulk-bar">
+                    <span>
+                      <strong>{checkedIds().size}</strong> selected
+                    </span>
+                    <ui.Button size="small" variant="contrast" onClick={openChecked}>
+                      Open {checkedIds().size} selected
+                    </ui.Button>
+                    <ui.Button size="small" variant="neutral" onClick={() => void bookmarkChecked()}>
+                      Save as tab group
+                    </ui.Button>
+                    <ui.Button
+                      size="small"
+                      variant="ghost"
+                      onClick={() => setCheckedIds(new Set<string>())}
+                    >
+                      Clear
+                    </ui.Button>
+                  </div>
+                </Show>
+
+                <div class="oss-meta-bar">
+                  <span>
+                    <Show when={result()} fallback="Indexing sessions…">
+                      {(r) =>
+                        `Showing ${r().items.length} of ${r().total} matches (${r().indexedSessions} sessions · ${r().indexedPrompts} user prompts indexed)`
+                      }
+                    </Show>
+                  </span>
+                  <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+                    <Show when={visibleItems().length > 0}>
+                      <ui.Button
+                        size="small"
+                        variant="ghost"
+                        onClick={() => toggleCheckMany(visibleItems().map((i) => i.sessionId))}
+                      >
+                        {visibleItems().every((i) => checkedIds().has(i.sessionId))
+                          ? "Unselect visible"
+                          : "Select visible"}
+                      </ui.Button>
+                    </Show>
+                    <Show when={loading()}>
+                      <ui.Loader size="small" />
+                    </Show>
+                  </div>
+                </div>
+
+                <Show when={error()}>
+                  {(msg) => (
+                    <div class="oss-empty">
+                      Failed to search sessions: {msg()}
+                    </div>
+                  )}
+                </Show>
+
+                <div class="oss-body">
+                  <div class="oss-list" ref={listEl}>
                     <Show
-                      when={items().length > 0}
+                      when={!loading() || items().length > 0}
                       fallback={
                         <div class="oss-empty">
-                          No sessions matched "{query()}".
+                          <ui.Loader size="normal" />
                         </div>
                       }
                     >
-                      <For each={tree()}>
-                        {(yNode) => {
-                          const yOpen = () => isNodeOpen(yNode.key);
-                          return (
-                            <div class="oss-tree-group">
-                              <button
-                                type="button"
-                                class="oss-tree-hdr"
-                                onClick={() => toggleNode(yNode.key)}
-                              >
-                                <ui.Icon name={yOpen() ? "chevron-down" : "chevron-right"} size="small" />
-                                <span class="oss-tree-hdr-label">{yNode.yy}/</span>
-                                <span class="oss-tree-hdr-sub">{yNode.fullYear}</span>
-                                <span class="oss-tree-count">{yNode.count}</span>
-                              </button>
-                              <Show when={yOpen()}>
-                                <div class="oss-tree-children">
-                                  <For each={yNode.months}>
-                                    {(mNode) => {
-                                      const mOpen = () => isNodeOpen(mNode.key);
-                                      return (
-                                        <div class="oss-tree-group">
-                                          <button
-                                            type="button"
-                                            class="oss-tree-hdr"
-                                            onClick={() => toggleNode(mNode.key)}
-                                          >
-                                            <ui.Icon name={mOpen() ? "chevron-down" : "chevron-right"} size="small" />
-                                            <span class="oss-tree-hdr-label">{mNode.key}/</span>
-                                            <span class="oss-tree-hdr-sub">{mNode.monthName}</span>
-                                            <span class="oss-tree-count">{mNode.count}</span>
-                                          </button>
-                                          <Show when={mOpen()}>
-                                            <div class="oss-tree-children">
-                                              <For each={mNode.days}>
-                                                {(dNode) => {
-                                                  const dOpen = () => isNodeOpen(dNode.key);
-                                                  return (
-                                                    <div class="oss-tree-group">
-                                                      <button
-                                                        type="button"
-                                                        class="oss-tree-hdr"
-                                                        onClick={() => toggleNode(dNode.key)}
-                                                      >
-                                                        <ui.Icon name={dOpen() ? "chevron-down" : "chevron-right"} size="small" />
-                                                        <span class="oss-tree-hdr-label">{dNode.key}</span>
-                                                        <span class="oss-tree-hdr-sub">{dNode.weekday}</span>
-                                                        <span class="oss-tree-count">{dNode.items.length}</span>
-                                                      </button>
-                                                      <Show when={dOpen()}>
-                                                        <div class="oss-tree-children">
-                                                          <For each={dNode.items}>
-                                                            {(item) => {
-                                                              const status = () => getSessionStatus(item.sessionId);
-                                                              return (
-                                                                <button
-                                                                  type="button"
-                                                                  class="oss-row"
-                                                                  data-session-id={item.sessionId}
-                                                                  data-active={selectedItem()?.sessionId === item.sessionId ? "true" : "false"}
-                                                                  onMouseEnter={() => setSelectedSessionId(item.sessionId)}
-                                                                  onClick={() => openSelected(item)}
-                                                                >
-                                                                  <div class="oss-row-top">
-                                                                    <div class="oss-row-title-wrap">
-                                                                      <Show when={status() === "running"}>
-                                                                        <span class="oss-active-icon" title="Running right now">
-                                                                          <span class="oss-dot oss-dot-running" />
-                                                                          <ui.Icon name="bolt" size="small" />
-                                                                        </span>
-                                                                      </Show>
-                                                                      <Show when={status() === "attention"}>
-                                                                        <span class="oss-active-icon" title="Needs approval or input">
-                                                                          <span class="oss-dot oss-dot-attention" />
-                                                                          <ui.Icon name="circle-exclamation" size="small" />
-                                                                        </span>
-                                                                      </Show>
-                                                                      <Show when={status() === "focused"}>
-                                                                        <span class="oss-active-icon" title="Current active tab">
-                                                                          <span class="oss-dot oss-dot-open" />
-                                                                          <ui.Icon name="status-active" size="small" />
-                                                                        </span>
-                                                                      </Show>
-                                                                      <Show when={status() === "open"}>
-                                                                        <span class="oss-active-icon" title="Open in a tab">
-                                                                          <span class="oss-dot oss-dot-open" />
-                                                                          <ui.Icon name="eye" size="small" />
-                                                                        </span>
-                                                                      </Show>
-                                                                      <span class="oss-row-title">{item.title}</span>
-                                                                    </div>
-                                                                    <span class="oss-row-date">{formatDate(item.timeUpdated)}</span>
-                                                                  </div>
-                                                                  <div class="oss-row-sub">
-                                                                    <span class="oss-dir">{shortDir(item.directory)}</span>
-                                                                    <Show when={status() === "running"}>
-                                                                      <span class="oss-badge oss-badge-running">running</span>
-                                                                    </Show>
-                                                                    <Show when={status() === "attention"}>
-                                                                      <span class="oss-badge oss-badge-attention">needs input</span>
-                                                                    </Show>
-                                                                    <Show when={status() === "focused"}>
-                                                                      <span class="oss-badge oss-badge-open">current tab</span>
-                                                                    </Show>
-                                                                    <Show when={status() === "open"}>
-                                                                      <span class="oss-badge oss-badge-open">open tab</span>
-                                                                    </Show>
-                                                                    <span class="oss-badge">{item.promptCount} prompts</span>
-                                                                    <Show when={item.matchSource !== "browse"}>
-                                                                      <span class="oss-badge">matched: {item.matchSource}</span>
-                                                                    </Show>
-                                                                    <Show when={item.archived}>
-                                                                      <span class="oss-badge">archived</span>
-                                                                    </Show>
-                                                                    <Show when={item.outcome === "failed"}>
-                                                                      <span class="oss-badge">failed</span>
-                                                                    </Show>
-                                                                    <span style={{ opacity: "0.55", "font-family": "monospace" }}>
-                                                                      {item.sessionId.slice(0, 14)}
-                                                                    </span>
-                                                                  </div>
-                                                                  <Show when={item.snippet}>
-                                                                    <div class="oss-snippet">{item.snippet}</div>
-                                                                  </Show>
-                                                                </button>
-                                                              );
-                                                            }}
-                                                          </For>
-                                                        </div>
-                                                      </Show>
-                                                    </div>
-                                                  );
-                                                }}
-                                              </For>
-                                            </div>
-                                          </Show>
-                                        </div>
-                                      );
-                                    }}
-                                  </For>
+                      <Show
+                        when={items().length > 0}
+                        fallback={
+                          <div class="oss-empty">
+                            No sessions matched "{query()}".
+                          </div>
+                        }
+                      >
+                        <For each={tree()}>
+                          {(yNode) => {
+                            const yOpen = () => isNodeOpen(yNode.key);
+                            return (
+                              <div class="oss-tree-group">
+                                <div class="oss-tree-hdr-row">
+                                  <button
+                                    type="button"
+                                    class="oss-tree-hdr"
+                                    onClick={() => toggleNode(yNode.key)}
+                                  >
+                                    <ui.Icon name={yOpen() ? "chevron-down" : "chevron-right"} size="small" />
+                                    <span class="oss-tree-hdr-label">{yNode.yy}/</span>
+                                    <span class="oss-tree-hdr-sub">{yNode.fullYear}</span>
+                                    <span class="oss-tree-count">{yNode.count}</span>
+                                  </button>
                                 </div>
-                              </Show>
-                            </div>
-                          );
-                        }}
-                      </For>
-                      <Show when={(result()?.total ?? 0) > items().length}>
-                        <div class="oss-footer-row">
-                          <ui.Button
-                            size="small"
-                            variant="neutral"
-                            onClick={() => setLimit((n) => n + 500)}
-                          >
-                            Load 500 more ({(result()?.total ?? 0) - items().length} remaining)
-                          </ui.Button>
-                        </div>
+                                <Show when={yOpen()}>
+                                  <div class="oss-tree-children">
+                                    <For each={yNode.months}>
+                                      {(mNode) => {
+                                        const mOpen = () => isNodeOpen(mNode.key);
+                                        return (
+                                          <div class="oss-tree-group">
+                                            <div class="oss-tree-hdr-row">
+                                              <button
+                                                type="button"
+                                                class="oss-tree-hdr"
+                                                onClick={() => toggleNode(mNode.key)}
+                                              >
+                                                <ui.Icon name={mOpen() ? "chevron-down" : "chevron-right"} size="small" />
+                                                <span class="oss-tree-hdr-label">{mNode.key}/</span>
+                                                <span class="oss-tree-hdr-sub">{mNode.monthName}</span>
+                                                <span class="oss-tree-count">{mNode.count}</span>
+                                              </button>
+                                            </div>
+                                            <Show when={mOpen()}>
+                                              <div class="oss-tree-children">
+                                                <For each={mNode.days}>
+                                                  {(dNode) => {
+                                                    const dOpen = () => isNodeOpen(dNode.key);
+                                                    const dayIds = () => dNode.items.map((i) => i.sessionId);
+                                                    return (
+                                                      <div class="oss-tree-group">
+                                                        <div class="oss-tree-hdr-row">
+                                                          <input
+                                                            type="checkbox"
+                                                            class="oss-check"
+                                                            title={`Select all ${dNode.items.length} sessions on ${dNode.key}`}
+                                                            checked={dayIds().length > 0 && dayIds().every((id) => checkedIds().has(id))}
+                                                            onChange={() => toggleCheckMany(dayIds())}
+                                                          />
+                                                          <button
+                                                            type="button"
+                                                            class="oss-tree-hdr"
+                                                            onClick={() => toggleNode(dNode.key)}
+                                                          >
+                                                            <ui.Icon name={dOpen() ? "chevron-down" : "chevron-right"} size="small" />
+                                                            <span class="oss-tree-hdr-label">{dNode.key}</span>
+                                                            <span class="oss-tree-hdr-sub">{dNode.weekday}</span>
+                                                            <span class="oss-tree-count">{dNode.items.length}</span>
+                                                          </button>
+                                                        </div>
+                                                        <Show when={dOpen()}>
+                                                          <div class="oss-tree-children">
+                                                            <For each={dNode.items}>
+                                                              {(item) => {
+                                                                const status = () => getSessionStatus(item.sessionId);
+                                                                const modelLabel = () => shortModel(item.lastModel);
+                                                                return (
+                                                                  <div
+                                                                    class="oss-row-wrap"
+                                                                    data-session-id={item.sessionId}
+                                                                    data-active={selectedItem()?.sessionId === item.sessionId ? "true" : "false"}
+                                                                    onMouseEnter={() => setSelectedSessionId(item.sessionId)}
+                                                                  >
+                                                                    <div class="oss-check-wrap">
+                                                                      <input
+                                                                        type="checkbox"
+                                                                        class="oss-check"
+                                                                        checked={checkedIds().has(item.sessionId)}
+                                                                        onChange={() => toggleCheck(item.sessionId)}
+                                                                      />
+                                                                    </div>
+                                                                    <button
+                                                                      type="button"
+                                                                      class="oss-row"
+                                                                      onClick={() => openSelected(item)}
+                                                                    >
+                                                                      <div class="oss-row-top">
+                                                                        <div class="oss-row-title-wrap">
+                                                                          <Show when={status() === "running"}>
+                                                                            <span class="oss-active-icon" title="Running right now">
+                                                                              <span class="oss-dot oss-dot-running" />
+                                                                              <ui.Icon name="bolt" size="small" />
+                                                                            </span>
+                                                                          </Show>
+                                                                          <Show when={status() === "attention"}>
+                                                                            <span class="oss-active-icon" title="Needs approval or input">
+                                                                              <span class="oss-dot oss-dot-attention" />
+                                                                              <ui.Icon name="circle-exclamation" size="small" />
+                                                                            </span>
+                                                                          </Show>
+                                                                          <Show when={status() === "focused"}>
+                                                                            <span class="oss-active-icon" title="Current active tab">
+                                                                              <span class="oss-dot oss-dot-open" />
+                                                                              <ui.Icon name="status-active" size="small" />
+                                                                            </span>
+                                                                          </Show>
+                                                                          <Show when={status() === "open"}>
+                                                                            <span class="oss-active-icon" title="Open in a tab">
+                                                                              <span class="oss-dot oss-dot-open" />
+                                                                              <ui.Icon name="eye" size="small" />
+                                                                            </span>
+                                                                          </Show>
+                                                                          <span class="oss-row-title">{item.title}</span>
+                                                                        </div>
+                                                                        <span class="oss-row-date">{formatDate(item.timeUpdated)}</span>
+                                                                      </div>
+                                                                      <div class="oss-row-sub">
+                                                                        <span class="oss-dir">{shortDir(item.directory)}</span>
+                                                                        <Show when={status() === "running"}>
+                                                                          <span class="oss-badge oss-badge-running">running</span>
+                                                                        </Show>
+                                                                        <Show when={status() === "attention"}>
+                                                                          <span class="oss-badge oss-badge-attention">needs input</span>
+                                                                        </Show>
+                                                                        <Show when={status() === "focused"}>
+                                                                          <span class="oss-badge oss-badge-open">current tab</span>
+                                                                        </Show>
+                                                                        <Show when={status() === "open"}>
+                                                                          <span class="oss-badge oss-badge-open">open tab</span>
+                                                                        </Show>
+                                                                        <Show when={modelLabel()}>
+                                                                          <span class="oss-badge oss-badge-model" title={item.lastModel}>
+                                                                            {modelLabel()}
+                                                                          </span>
+                                                                        </Show>
+                                                                        <span class="oss-badge">{item.promptCount} prompts</span>
+                                                                        <Show when={item.matchSource !== "browse"}>
+                                                                          <span class="oss-badge">matched: {item.matchSource}</span>
+                                                                        </Show>
+                                                                        <Show when={item.archived}>
+                                                                          <span class="oss-badge">archived</span>
+                                                                        </Show>
+                                                                        <Show when={item.outcome === "failed"}>
+                                                                          <span class="oss-badge">failed</span>
+                                                                        </Show>
+                                                                        <span style={{ opacity: "0.55", "font-family": "monospace" }}>
+                                                                          {item.sessionId.slice(0, 14)}
+                                                                        </span>
+                                                                      </div>
+                                                                      <Show when={item.snippet}>
+                                                                        <div class="oss-snippet">{item.snippet}</div>
+                                                                      </Show>
+                                                                    </button>
+                                                                  </div>
+                                                                );
+                                                              }}
+                                                            </For>
+                                                          </div>
+                                                        </Show>
+                                                      </div>
+                                                    );
+                                                  }}
+                                                </For>
+                                              </div>
+                                            </Show>
+                                          </div>
+                                        );
+                                      }}
+                                    </For>
+                                  </div>
+                                </Show>
+                              </div>
+                            );
+                          }}
+                        </For>
+                        <Show when={(result()?.total ?? 0) > items().length}>
+                          <div class="oss-footer-row">
+                            <ui.Button
+                              size="small"
+                              variant="neutral"
+                              onClick={() => setLimit((n) => n + 500)}
+                            >
+                              Load 500 more ({(result()?.total ?? 0) - items().length} remaining)
+                            </ui.Button>
+                          </div>
+                        </Show>
                       </Show>
                     </Show>
+                  </div>
+
+                  <Show when={showPrompts()}>
+                    <div class="oss-preview">
+                      <div style={{ "font-size": "12px", "font-weight": "600" }}>
+                        {selectedItem()?.title ?? "Prompts"}
+                      </div>
+                      <Show
+                        when={!promptsLoading()}
+                        fallback={
+                          <div class="oss-empty">
+                            <ui.Loader size="small" />
+                          </div>
+                        }
+                      >
+                        <div class="oss-preview-list">
+                          <Show
+                            when={prompts().length > 0}
+                            fallback={<div class="oss-empty">No user prompts recorded.</div>}
+                          >
+                            <For each={prompts()}>
+                              {(p) => (
+                                <div class="oss-prompt-card">
+                                  <div class="oss-prompt-time">{formatDate(p.timeCreated)}</div>
+                                  <div>{p.text}</div>
+                                </div>
+                              )}
+                            </For>
+                          </Show>
+                        </div>
+                      </Show>
+                    </div>
                   </Show>
                 </div>
+              </Show>
 
-                <Show when={showPrompts()}>
-                  <div class="oss-preview">
-                    <div style={{ "font-size": "12px", "font-weight": "600" }}>
-                      {selectedItem()?.title ?? "Prompts"}
-                    </div>
-                    <Show
-                      when={!promptsLoading()}
-                      fallback={
-                        <div class="oss-empty">
-                          <ui.Loader size="small" />
-                        </div>
-                      }
-                    >
-                      <div class="oss-preview-list">
-                        <Show
-                          when={prompts().length > 0}
-                          fallback={<div class="oss-empty">No user prompts recorded.</div>}
-                        >
-                          <For each={prompts()}>
-                            {(p) => (
-                              <div class="oss-prompt-card">
-                                <div class="oss-prompt-time">{formatDate(p.timeCreated)}</div>
-                                <div>{p.text}</div>
-                              </div>
-                            )}
-                          </For>
-                        </Show>
+              <Show when={viewMode() === "bookmarks"}>
+                <div class="oss-list">
+                  <Show
+                    when={bookmarkGroups().length > 0}
+                    fallback={
+                      <div class="oss-empty">
+                        No bookmarked tab groups yet. Click "Bookmark open tabs" above, or select sessions in the Sessions tab and click "Save as tab group".
                       </div>
-                    </Show>
-                  </div>
-                </Show>
-              </div>
+                    }
+                  >
+                    <For each={bookmarkGroups()}>
+                      {(grp) => (
+                        <div class="oss-group-card">
+                          <div class="oss-group-hdr">
+                            <div class="oss-group-title-row">
+                              <button
+                                type="button"
+                                class="oss-group-pill"
+                                title="Cycle group color"
+                                style={{ background: colorHex(grp.color) }}
+                                onClick={() => {
+                                  ctx.stores.bookmarks.update((draft) => {
+                                    const g = draft.groups.find((x) => x.id === grp.id);
+                                    if (g) g.color = nextColor(g.color);
+                                  });
+                                }}
+                              />
+                              <strong style={{ "font-size": "13.5px" }}>{grp.name}</strong>
+                              <span class="oss-badge">{grp.sessions.length} sessions</span>
+                              <span style={{ "font-size": "11px", opacity: "0.6" }}>
+                                {formatDate(grp.updatedAt)}
+                              </span>
+                            </div>
+                            <div style={{ display: "flex", gap: "6px", "flex-wrap": "wrap" }}>
+                              <ui.Button
+                                size="small"
+                                variant="contrast"
+                                onClick={() => {
+                                  openSessionsList(grp.sessions, false);
+                                  dialog.close();
+                                }}
+                              >
+                                Open all
+                              </ui.Button>
+                              <ui.Button
+                                size="small"
+                                variant="neutral"
+                                onClick={() => {
+                                  openSessionsList(grp.sessions, true);
+                                  dialog.close();
+                                }}
+                              >
+                                Replace open tabs
+                              </ui.Button>
+                              <ui.Button
+                                size="small"
+                                variant="ghost"
+                                onClick={() => {
+                                  const openNow = getCurrentOpenBookmarkedSessions();
+                                  if (openNow.length === 0) return;
+                                  ctx.stores.bookmarks.update((draft) => {
+                                    const g = draft.groups.find((x) => x.id === grp.id);
+                                    if (!g) return;
+                                    const seen = new Set(g.sessions.map((s) => s.id));
+                                    for (const s of openNow) {
+                                      if (!seen.has(s.id)) {
+                                        g.sessions.push(s);
+                                        seen.add(s.id);
+                                      }
+                                    }
+                                    g.updatedAt = Date.now();
+                                  });
+                                }}
+                              >
+                                + Add open tabs
+                              </ui.Button>
+                              <ui.Button
+                                size="small"
+                                variant="ghost"
+                                onClick={async () => {
+                                  const nextName = await ctx.dialogs.prompt({
+                                    title: "Rename tab group",
+                                    value: grp.name,
+                                    submit: "Rename",
+                                  });
+                                  if (!nextName) return;
+                                  ctx.stores.bookmarks.update((draft) => {
+                                    const g = draft.groups.find((x) => x.id === grp.id);
+                                    if (g) {
+                                      g.name = nextName.trim();
+                                      g.updatedAt = Date.now();
+                                    }
+                                  });
+                                }}
+                              >
+                                Rename
+                              </ui.Button>
+                              <ui.Button
+                                size="small"
+                                variant="danger"
+                                onClick={() => {
+                                  ctx.stores.bookmarks.update((draft) => {
+                                    draft.groups = draft.groups.filter((x) => x.id !== grp.id);
+                                  });
+                                }}
+                              >
+                                Delete
+                              </ui.Button>
+                            </div>
+                          </div>
+
+                          <div
+                            class="oss-group-items"
+                            style={{ "border-left-color": colorHex(grp.color) }}
+                          >
+                            <For each={grp.sessions}>
+                              {(s) => (
+                                <div class="oss-group-item">
+                                  <button
+                                    type="button"
+                                    class="oss-group-item-btn"
+                                    onClick={() => {
+                                      openSessionsList([s], false);
+                                      dialog.close();
+                                    }}
+                                  >
+                                    <span style={{ "font-size": "12.5px", "font-weight": "500", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
+                                      {s.title}
+                                    </span>
+                                    <span class="oss-dir" style={{ "font-size": "11px", opacity: "0.65" }}>
+                                      {shortDir(s.directory)}
+                                    </span>
+                                  </button>
+                                  <ui.IconButton
+                                    icon="close-small"
+                                    label="Remove from group"
+                                    size="small"
+                                    variant="ghost"
+                                    onClick={() => {
+                                      ctx.stores.bookmarks.update((draft) => {
+                                        const g = draft.groups.find((x) => x.id === grp.id);
+                                        if (g) {
+                                          g.sessions = g.sessions.filter((x) => x.id !== s.id);
+                                          g.updatedAt = Date.now();
+                                        }
+                                      });
+                                    }}
+                                  />
+                                </div>
+                              )}
+                            </For>
+                          </div>
+                        </div>
+                      )}
+                    </For>
+                  </Show>
+                </div>
+              </Show>
             </div>
           </ui.Dialog>
         );
@@ -977,13 +1602,56 @@ export default Plugin.define({
       (): Command => ({
         id: "search",
         title: "Search all sessions & prompts",
-        description: "Full-text search across all past sessions and user prompts",
+        description: "Full-text search across all past sessions, user prompts, and bookmarked tab groups",
         keywords: "history past sessions prompts search fts",
         section: "navigation",
         bind: "mod+shift+k",
         slash: { name: "history" },
         featured: true,
-        run: () => openSearchDialog(),
+        run: () => openSearchDialog("sessions"),
+      }),
+    );
+
+    ctx.add(
+      Command,
+      (): Command => ({
+        id: "bookmark-open-tabs",
+        title: "Bookmark open sessions as tab group",
+        description: "Save all currently open session tabs into a named Chrome-style tab group",
+        keywords: "bookmark tab group save open sessions",
+        section: "navigation",
+        run: () => void createBookmarkGroup(getCurrentOpenBookmarkedSessions()),
+      }),
+    );
+
+    ctx.add(
+      Command,
+      (): Command => ({
+        id: "open-bookmark-group",
+        title: "Open bookmarked tab group",
+        description: "Pick a saved tab group to open its sessions",
+        keywords: "bookmark tab group open restore",
+        section: "navigation",
+        bind: "mod+shift+b",
+        run: async () => {
+          const groups = ctx.stores.bookmarks.value.groups;
+          if (groups.length === 0) {
+            openSearchDialog("bookmarks");
+            return;
+          }
+          const picked = await ctx.dialogs.select({
+            title: "Open bookmarked tab group",
+            placeholder: "Pick a saved tab group",
+            options: groups.map((g) => ({
+              title: g.name,
+              description: `${g.sessions.length} sessions · ${g.sessions.map((s) => s.title).slice(0, 3).join(", ")}`,
+              value: g.id,
+            })),
+          });
+          if (!picked) return;
+          const grp = groups.find((g) => g.id === picked);
+          if (grp) openSessionsList(grp.sessions, false);
+        },
       }),
     );
 
@@ -993,8 +1661,8 @@ export default Plugin.define({
         id: "search",
         icon: "magnifying-glass",
         label: "All sessions",
-        title: "Search all past sessions & user prompts",
-        run: () => openSearchDialog(),
+        title: "Search all past sessions, prompts & bookmarked tab groups",
+        run: () => openSearchDialog("sessions"),
       }),
     );
   },

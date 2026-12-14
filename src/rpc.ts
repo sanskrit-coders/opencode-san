@@ -17,6 +17,7 @@ export interface SessionSearchItem {
   readonly timeUpdated: number;
   readonly archived: boolean;
   readonly outcome: string;
+  readonly lastModel: string;
   readonly matchSource: "title" | "prompt" | "both" | "browse";
   readonly snippet: string;
   readonly promptCount: number;
@@ -85,6 +86,7 @@ export const SessionSearchRpc = Rpc.define({
                 timeUpdated: { type: "integer" },
                 archived: { type: "boolean" },
                 outcome: { type: "string" },
+                lastModel: { type: "string" },
                 matchSource: { type: "string" },
                 snippet: { type: "string" },
                 promptCount: { type: "integer" },
@@ -97,6 +99,7 @@ export const SessionSearchRpc = Rpc.define({
                 "timeUpdated",
                 "archived",
                 "outcome",
+                "lastModel",
                 "matchSource",
                 "snippet",
                 "promptCount",
