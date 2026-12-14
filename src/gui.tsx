@@ -164,6 +164,7 @@ const STYLES = `
   border-bottom: 1px solid color-mix(in oklch, currentColor 12%, transparent);
   padding-bottom: 6px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 .oss-nav-pills {
   display: flex;
@@ -176,6 +177,7 @@ const STYLES = `
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 .oss-search-wrap {
   flex: 1 1 200px;
@@ -195,6 +197,7 @@ const STYLES = `
   font-size: 11.5px;
   opacity: 0.74;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 .oss-bulk-bar {
   display: flex;
@@ -206,6 +209,7 @@ const STYLES = `
   background: color-mix(in oklch, #3b82f6 10%, transparent);
   font-size: 12px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 .oss-llm-bar {
   display: flex;
@@ -218,6 +222,7 @@ const STYLES = `
   background: color-mix(in oklch, #f59e0b 10%, transparent);
   font-size: 12px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 .oss-body {
   display: flex;
@@ -591,6 +596,7 @@ const STYLES = `
   border: 1px solid color-mix(in oklch, #22c55e 40%, transparent);
   background: color-mix(in oklch, #22c55e 8%, transparent);
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 .oss-inline-input-wrap {
   flex: 1 1 160px;
@@ -834,6 +840,7 @@ function shortModel(model: string): string {
 interface ContextMenuState {
   readonly x: number;
   readonly y: number;
+  readonly source: "dialog" | "pane" | "tabbar";
   readonly sessions: readonly BookmarkedSession[];
   readonly tabKeys?: readonly string[];
   readonly showOpenAction?: boolean;
@@ -1048,12 +1055,15 @@ export default Plugin.define({
 
     // Floating Chrome-style context menu (used by native tab bar, dialog rows, and left explorer pane).
     const [ctxMenu, setCtxMenu] = createSignal<ContextMenuState | null>(null);
-    let menuEl: HTMLDivElement | undefined;
     const closeCtxMenu = () => setCtxMenu(null);
 
     let activeDialog: DialogHandle | undefined;
-    let triggerInlineBookmarkInDialog: ((sessions: readonly BookmarkedSession[]) => void) | undefined;
-    let triggerInlineBookmarkInPane: ((sessions: readonly BookmarkedSession[]) => void) | undefined;
+    let triggerInlineBookmarkInDialog:
+      | ((sessions: readonly BookmarkedSession[], onSaved?: () => void) => void)
+      | undefined;
+    let triggerInlineBookmarkInPane:
+      | ((sessions: readonly BookmarkedSession[], onSaved?: () => void) => void)
+      | undefined;
 
     const renderFloatingMenu = (m: ContextMenuState) => {
       const groups = ctx.stores.bookmarks.value.groups;
@@ -1064,7 +1074,6 @@ export default Plugin.define({
 
       return (
         <div
-          ref={menuEl}
           class="oss-ctx-menu"
           style={{ left: `${left}px`, top: `${top}px` }}
           onContextMenu={(e) => e.preventDefault()}
@@ -1079,14 +1088,17 @@ export default Plugin.define({
               const target = m.sessions;
               const doneCb = m.onDone;
               closeCtxMenu();
-              if (activeDialog && triggerInlineBookmarkInDialog) {
-                triggerInlineBookmarkInDialog(target);
-              } else if (ctx.stores.explorer.value.open && triggerInlineBookmarkInPane) {
-                triggerInlineBookmarkInPane(target);
+              if (m.source === "dialog" && ctx.dialogs.active() && triggerInlineBookmarkInDialog) {
+                triggerInlineBookmarkInDialog(target, doneCb);
+              } else if (
+                (m.source === "pane" || ctx.stores.explorer.value.open) &&
+                triggerInlineBookmarkInPane
+              ) {
+                triggerInlineBookmarkInPane(target, doneCb);
               } else {
                 openSearchDialog("bookmarks", target);
+                doneCb?.();
               }
-              doneCb?.();
             }}
           >
             <span>Bookmark to new tab group…</span>
@@ -1181,7 +1193,8 @@ export default Plugin.define({
     });
 
     const onDocPointerDown = (e: MouseEvent) => {
-      if (ctxMenu() && menuEl && !menuEl.contains(e.target as Node)) {
+      const target = e.target as Element | null;
+      if (ctxMenu() && !target?.closest?.(".oss-ctx-menu")) {
         closeCtxMenu();
       }
     };
@@ -1266,6 +1279,7 @@ export default Plugin.define({
       setCtxMenu({
         x: e.clientX,
         y: e.clientY,
+        source: "tabbar",
         sessions,
         tabKeys: validKeys,
         showCloseTabsAction: true,
@@ -1295,7 +1309,9 @@ export default Plugin.define({
       readonly initialView?: "sessions" | "openTabs" | "bookmarks";
       readonly initialBookmarkDraft?: readonly BookmarkedSession[];
       readonly onRequestClose?: () => void;
-      readonly registerInlineTrigger?: (fn: (sessions: readonly BookmarkedSession[]) => void) => void;
+      readonly registerInlineTrigger?: (
+        fn: (sessions: readonly BookmarkedSession[], onSaved?: () => void) => void,
+      ) => void;
       readonly renderFooterActions?: (state: {
         readonly viewMode: () => "sessions" | "openTabs" | "bookmarks";
         readonly checkedCount: () => number;
@@ -1342,24 +1358,34 @@ export default Plugin.define({
       const [allMode, setAllMode] = createSignal<"auto" | "expanded" | "collapsed">("auto");
       const [inlineBookmark, setInlineBookmark] = createSignal<{
         sessions: readonly BookmarkedSession[];
-        name: string;
         onSaved?: () => void;
       } | null>(
         props.initialBookmarkDraft && props.initialBookmarkDraft.length > 0
-          ? {
-              sessions: props.initialBookmarkDraft,
-              name: suggestGroupName(props.initialBookmarkDraft),
-            }
+          ? { sessions: props.initialBookmarkDraft }
           : null,
+      );
+      const [inlineBookmarkName, setInlineBookmarkName] = createSignal(
+        props.initialBookmarkDraft && props.initialBookmarkDraft.length > 0
+          ? suggestGroupName(props.initialBookmarkDraft)
+          : "",
       );
       const [renamingGroupId, setRenamingGroupId] = createSignal<string | null>(null);
       const [renameGroupText, setRenameGroupText] = createSignal("");
 
       let rootEl: HTMLDivElement | undefined;
       let listEl: HTMLDivElement | undefined;
+      let inlineBoxEl: HTMLDivElement | undefined;
       let pendingPageJump: "down" | "up" | null = null;
       let searchSeq = 0;
       let promptSeq = 0;
+
+      const focusInlineBookmarkInput = () => {
+        queueMicrotask(() => {
+          const inp = inlineBoxEl?.querySelector<HTMLInputElement>("input");
+          inp?.focus({ preventScroll: true });
+          inp?.select();
+        });
+      };
 
       const startInlineBookmark = (
         sessions: readonly BookmarkedSession[],
@@ -1369,14 +1395,19 @@ export default Plugin.define({
           ctx.toast.show({ variant: "default", title: "No sessions selected to bookmark" });
           return;
         }
-        setInlineBookmark({
-          sessions,
-          name: suggestGroupName(sessions),
-          onSaved,
-        });
+        setInlineBookmarkName(suggestGroupName(sessions));
+        setInlineBookmark({ sessions, onSaved });
+        focusInlineBookmarkInput();
       };
 
       props.registerInlineTrigger?.(startInlineBookmark);
+      onCleanup(() => {
+        if (isDialog && triggerInlineBookmarkInDialog === startInlineBookmark) {
+          triggerInlineBookmarkInDialog = undefined;
+        } else if (!isDialog && triggerInlineBookmarkInPane === startInlineBookmark) {
+          triggerInlineBookmarkInPane = undefined;
+        }
+      });
 
       const liveState = createMemo(() => {
         const server = ctx.servers.get(getBuiltinServerId());
@@ -1738,6 +1769,7 @@ export default Plugin.define({
         setCtxMenu({
           x: e.clientX,
           y: e.clientY,
+          source: isDialog ? "dialog" : "pane",
           sessions: targets,
           tabKeys: targetTabKeys,
           showOpenAction: viewMode() === "sessions",
@@ -2446,23 +2478,21 @@ export default Plugin.define({
             </ui.Button>
           </div>
 
-          <Show when={inlineBookmark()} keyed>
+          <Show when={inlineBookmark()}>
             {(draft) => (
-              <div class="oss-inline-box">
+              <div class="oss-inline-box" ref={inlineBoxEl}>
                 <span style={{ "font-size": "12px", "font-weight": "600" }}>
-                  Save {draft.sessions.length} session(s):
+                  Save {draft().sessions.length} session(s):
                 </span>
                 <div class="oss-inline-input-wrap">
                   <ui.TextInput
                     label="Tab group name"
                     placeholder="Group name (e.g. vedAH-svara)"
-                    value={draft.name}
-                    onInput={(v) =>
-                      setInlineBookmark((prev) => (prev ? { ...prev, name: v } : null))
-                    }
+                    value={inlineBookmarkName()}
+                    onInput={setInlineBookmarkName}
                     onSubmit={(v) => {
-                      if (saveBookmarkGroupSync(v, draft.sessions)) {
-                        draft.onSaved?.();
+                      if (saveBookmarkGroupSync(v, draft().sessions)) {
+                        draft().onSaved?.();
                         setInlineBookmark(null);
                       }
                     }}
@@ -2473,10 +2503,10 @@ export default Plugin.define({
                   size="small"
                   variant="contrast"
                   icon="check"
-                  disabled={!draft.name.trim()}
+                  disabled={!inlineBookmarkName().trim()}
                   onClick={() => {
-                    if (saveBookmarkGroupSync(draft.name, draft.sessions)) {
-                      draft.onSaved?.();
+                    if (saveBookmarkGroupSync(inlineBookmarkName(), draft().sessions)) {
+                      draft().onSaved?.();
                       setInlineBookmark(null);
                     }
                   }}
