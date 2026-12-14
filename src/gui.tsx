@@ -161,6 +161,19 @@ const STYLES = `
   flex: 1 1 220px;
   min-width: 180px;
 }
+.oss-kbd {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-family: monospace;
+  font-size: 10px;
+  line-height: 1.4;
+  opacity: 0.7;
+  border: 1px solid color-mix(in oklch, currentColor 22%, transparent);
+  background: color-mix(in oklch, currentColor 6%, transparent);
+}
 .oss-preview {
   width: 340px;
   flex-shrink: 0;
@@ -812,6 +825,38 @@ export default Plugin.define({
       sessions.forEach((s, idx) => {
         const srv = s.server && ctx.servers.get(s.server) ? s.server : builtin;
         ctx.tabs.open({ server: srv, id: s.id }, { focus: idx === sessions.length - 1 });
+      });
+    };
+
+    const openGroupIds = createMemo(() => {
+      const ids = new Set<string>();
+      for (const tab of ctx.tabs.list()) {
+        if (tab.session) ids.add(tab.session.id);
+      }
+      return ids;
+    });
+
+    const countOpenInGroup = (sessions: readonly BookmarkedSession[]): number => {
+      const open = openGroupIds();
+      let n = 0;
+      for (const s of sessions) {
+        if (open.has(s.id)) n++;
+      }
+      return n;
+    };
+
+    const closeBookmarkGroup = (group: { readonly name: string; readonly sessions: readonly BookmarkedSession[] }) => {
+      const targetIds = new Set(group.sessions.map((s) => s.id));
+      let closed = 0;
+      for (const tab of ctx.tabs.list()) {
+        if (tab.session && targetIds.has(tab.session.id)) {
+          ctx.tabs.close(tab.key);
+          closed++;
+        }
+      }
+      ctx.toast.show({
+        variant: closed > 0 ? "success" : "default",
+        title: closed > 0 ? `Closed ${closed} tab(s) from "${group.name}"` : `No open tabs in "${group.name}"`,
       });
     };
 
@@ -1739,13 +1784,172 @@ export default Plugin.define({
             return;
           }
 
-          if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "w") {
-            e.preventDefault();
-            e.stopPropagation();
-            setCheckedIds(new Set<string>());
-            setViewMode((v) =>
-              v === "sessions" ? "openTabs" : v === "openTabs" ? "bookmarks" : "sessions",
-            );
+          if (e.altKey && !e.ctrlKey && !e.metaKey) {
+            const k = e.key.toLowerCase();
+            if (k === "1") {
+              e.preventDefault();
+              e.stopPropagation();
+              setCheckedIds(new Set<string>());
+              setViewMode("sessions");
+              return;
+            }
+            if (k === "2") {
+              e.preventDefault();
+              e.stopPropagation();
+              setCheckedIds(new Set<string>());
+              setViewMode("openTabs");
+              return;
+            }
+            if (k === "3") {
+              e.preventDefault();
+              e.stopPropagation();
+              setCheckedIds(new Set<string>());
+              setViewMode("bookmarks");
+              return;
+            }
+            if (k === "w") {
+              e.preventDefault();
+              e.stopPropagation();
+              setCheckedIds(new Set<string>());
+              setViewMode((v) =>
+                v === "sessions" ? "openTabs" : v === "openTabs" ? "bookmarks" : "sessions",
+              );
+              return;
+            }
+            if (k === "b") {
+              e.preventDefault();
+              e.stopPropagation();
+              startInlineBookmark(getCurrentOpenBookmarkedSessions());
+              return;
+            }
+            if (k === "u") {
+              e.preventDefault();
+              e.stopPropagation();
+              if (llmInfo()) setLlmInfo(null);
+              else void handleFindUnfinishedLlm();
+              return;
+            }
+            if (k === "l" && viewMode() === "sessions") {
+              if ((result()?.total ?? 0) > items().length) {
+                e.preventDefault();
+                e.stopPropagation();
+                setLimit((n) => n + 500);
+              }
+              return;
+            }
+            if (k === "s") {
+              e.preventDefault();
+              e.stopPropagation();
+              setStatusFilter((s) => (s === "tbc" ? "all" : s === "all" ? "done" : "tbc"));
+              return;
+            }
+            if (k === "p" && currentDir) {
+              e.preventDefault();
+              e.stopPropagation();
+              setScopeCurrentDir((v) => !v);
+              return;
+            }
+            if (k === "h") {
+              e.preventDefault();
+              e.stopPropagation();
+              setIncludeArchived((v) => !v);
+              return;
+            }
+            if (k === "e") {
+              e.preventDefault();
+              e.stopPropagation();
+              setToggles({});
+              setAllMode((m) => (m === "expanded" ? "collapsed" : "expanded"));
+              return;
+            }
+            if (k === "i" && viewMode() === "sessions") {
+              e.preventDefault();
+              e.stopPropagation();
+              setShowPrompts((v) => !v);
+              return;
+            }
+            if (k === "g" && checkedIds().size > 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              bookmarkChecked();
+              return;
+            }
+            if (k === "m" && checkedIds().size > 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              markSessionsDone([...checkedIds()], true);
+              setCheckedIds(new Set<string>());
+              return;
+            }
+            if (k === "t" && checkedIds().size > 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              markSessionsDone([...checkedIds()], false);
+              setCheckedIds(new Set<string>());
+              return;
+            }
+            if (k === "c") {
+              if (viewMode() === "bookmarks") {
+                const gid = selectedGroupId() ?? bookmarkGroups()[0]?.id;
+                const grp = bookmarkGroups().find((g) => g.id === gid);
+                if (grp) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeBookmarkGroup(grp);
+                }
+                return;
+              }
+              if (viewMode() === "openTabs" && checkedIds().size > 0) {
+                e.preventDefault();
+                e.stopPropagation();
+                const set = checkedIds();
+                for (const t of openTabsList()) {
+                  if (set.has(t.session.id)) ctx.tabs.close(t.tabKey);
+                }
+                setCheckedIds(new Set<string>());
+                return;
+              }
+            }
+            if ((k === "=" || k === "+") && viewMode() === "bookmarks") {
+              const gid = selectedGroupId() ?? bookmarkGroups()[0]?.id;
+              const grp = bookmarkGroups().find((g) => g.id === gid);
+              if (grp) {
+                e.preventDefault();
+                e.stopPropagation();
+                addSessionsToGroup(grp.id, getCurrentOpenBookmarkedSessions());
+              }
+              return;
+            }
+            if (k === "0" && checkedIds().size > 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              setCheckedIds(new Set<string>());
+              return;
+            }
+          }
+
+          if (e.key === "F2" && viewMode() === "bookmarks") {
+            const gid = selectedGroupId() ?? bookmarkGroups()[0]?.id;
+            const grp = bookmarkGroups().find((g) => g.id === gid);
+            if (grp) {
+              e.preventDefault();
+              e.stopPropagation();
+              setRenamingGroupId(grp.id);
+              setRenameGroupText(grp.name);
+            }
+            return;
+          }
+
+          if (e.key === "Delete" && !inTextField && viewMode() === "bookmarks") {
+            const gid = selectedGroupId() ?? bookmarkGroups()[0]?.id;
+            const grp = bookmarkGroups().find((g) => g.id === gid);
+            if (grp) {
+              e.preventDefault();
+              e.stopPropagation();
+              ctx.stores.bookmarks.update((draft) => {
+                draft.groups = draft.groups.filter((x) => x.id !== grp.id);
+              });
+            }
             return;
           }
 
@@ -1855,7 +2059,7 @@ export default Plugin.define({
               const gid = selectedGroupId() ?? bookmarkGroups()[0]?.id;
               const grp = bookmarkGroups().find((g) => g.id === gid);
               if (grp) {
-                openSessionsList(grp.sessions, false);
+                openSessionsList(grp.sessions, e.shiftKey);
                 dialog.close();
               }
               return;
@@ -1890,12 +2094,14 @@ export default Plugin.define({
                 </span>
                 <div style={{ display: "flex", gap: "8px" }}>
                   <Show when={viewMode() === "sessions"}>
-                    <ui.Button variant="ghost" onClick={() => setShowPrompts((v) => !v)}>
-                      {showPrompts() ? "Hide prompts pane" : "Inspect prompts"}
+                    <ui.Button variant="ghost" icon="comment" onClick={() => setShowPrompts((v) => !v)}>
+                      {showPrompts() ? "Hide prompts" : "Inspect prompts"}
+                      <span class="oss-kbd">Alt+I</span>
                     </ui.Button>
                   </Show>
-                  <ui.Button variant="neutral" onClick={dialog.close}>
+                  <ui.Button variant="neutral" icon="close" onClick={dialog.close}>
                     Close
+                    <span class="oss-kbd">Esc</span>
                   </ui.Button>
                   <Show
                     when={checkedIds().size > 0}
@@ -1903,16 +2109,19 @@ export default Plugin.define({
                       <Show when={viewMode() === "sessions"}>
                         <ui.Button
                           variant="contrast"
+                          icon="arrow-up-right"
                           disabled={!selectedItem()}
                           onClick={() => openSelected()}
                         >
                           Open session
+                          <span class="oss-kbd">Enter</span>
                         </ui.Button>
                       </Show>
                     }
                   >
-                    <ui.Button variant="contrast" onClick={openChecked}>
+                    <ui.Button variant="contrast" icon="arrow-up-right" onClick={openChecked}>
                       Open {checkedIds().size} selected
+                      <span class="oss-kbd">Enter</span>
                     </ui.Button>
                   </Show>
                 </div>
@@ -1925,22 +2134,26 @@ export default Plugin.define({
                   <ui.Button
                     size="small"
                     variant={viewMode() === "sessions" ? "contrast" : "ghost"}
+                    icon="calendar"
                     onClick={() => {
                       setCheckedIds(new Set<string>());
                       setViewMode("sessions");
                     }}
                   >
                     Sessions (YY/MM/DD)
+                    <span class="oss-kbd">Alt+1</span>
                   </ui.Button>
                   <ui.Button
                     size="small"
                     variant={viewMode() === "openTabs" ? "contrast" : "ghost"}
+                    icon="sessions-stack"
                     onClick={() => {
                       setCheckedIds(new Set<string>());
                       setViewMode("openTabs");
                     }}
                   >
                     Open tabs ({openTabsList().length})
+                    <span class="oss-kbd">Alt+2</span>
                   </ui.Button>
                   <ui.Button
                     size="small"
@@ -1952,6 +2165,7 @@ export default Plugin.define({
                     }}
                   >
                     Bookmarked tab groups ({bookmarkGroups().length})
+                    <span class="oss-kbd">Alt+3</span>
                   </ui.Button>
                 </div>
                 <ui.Button
@@ -1961,6 +2175,7 @@ export default Plugin.define({
                   onClick={() => startInlineBookmark(getCurrentOpenBookmarkedSessions())}
                 >
                   Bookmark all open ({getCurrentOpenBookmarkedSessions().length})
+                  <span class="oss-kbd">Alt+B</span>
                 </ui.Button>
               </div>
 
@@ -1990,6 +2205,7 @@ export default Plugin.define({
                     <ui.Button
                       size="small"
                       variant="contrast"
+                      icon="check"
                       disabled={!draft.name.trim()}
                       onClick={() => {
                         if (saveBookmarkGroupSync(draft.name, draft.sessions)) {
@@ -1999,13 +2215,16 @@ export default Plugin.define({
                       }}
                     >
                       Save group
+                      <span class="oss-kbd">Enter</span>
                     </ui.Button>
                     <ui.Button
                       size="small"
                       variant="ghost"
+                      icon="close"
                       onClick={() => setInlineBookmark(null)}
                     >
                       Cancel
+                      <span class="oss-kbd">Esc</span>
                     </ui.Button>
                   </div>
                 )}
@@ -2016,7 +2235,7 @@ export default Plugin.define({
                   <div class="oss-search-wrap">
                     <ui.TextInput
                       label="Search sessions and prompts"
-                      placeholder="Search titles, prompts, directory, or ses_... ID (empty to browse)"
+                      placeholder="Search titles, prompts, folder, or ses_... ID (Ctrl+F)"
                       type="search"
                       value={query()}
                       onInput={(v) => {
@@ -2036,10 +2255,12 @@ export default Plugin.define({
                       onClick={() => void handleFindUnfinishedLlm()}
                     >
                       Find unfinished (LLM)
+                      <span class="oss-kbd">Alt+U</span>
                     </ui.Button>
                     <ui.Button
                       size="small"
                       variant={statusFilter() === "tbc" ? "contrast" : "neutral"}
+                      icon="checklist"
                       onClick={() =>
                         setStatusFilter((s) => (s === "tbc" ? "all" : s === "all" ? "done" : "tbc"))
                       }
@@ -2049,32 +2270,39 @@ export default Plugin.define({
                         : statusFilter() === "done"
                           ? "Status: Done only"
                           : "Status: All"}
+                      <span class="oss-kbd">Alt+S</span>
                     </ui.Button>
                     <Show when={currentDir}>
                       <ui.Button
                         size="small"
                         variant={scopeCurrentDir() ? "contrast" : "neutral"}
+                        icon="folder"
                         onClick={() => setScopeCurrentDir((v) => !v)}
                       >
                         {scopeCurrentDir() ? "Current folder" : "All projects"}
+                        <span class="oss-kbd">Alt+P</span>
                       </ui.Button>
                     </Show>
                     <ui.Button
                       size="small"
                       variant={includeArchived() ? "contrast" : "neutral"}
+                      icon="archive"
                       onClick={() => setIncludeArchived((v) => !v)}
                     >
                       {includeArchived() ? "Archived: shown" : "Archived: hidden"}
+                      <span class="oss-kbd">Alt+H</span>
                     </ui.Button>
                     <ui.Button
                       size="small"
                       variant="ghost"
+                      icon={allMode() === "expanded" ? "collapse" : "expand"}
                       onClick={() => {
                         setToggles({});
                         setAllMode((m) => (m === "expanded" ? "collapsed" : "expanded"));
                       }}
                     >
                       {allMode() === "expanded" ? "Collapse all" : "Expand all"}
+                      <span class="oss-kbd">Alt+E</span>
                     </ui.Button>
                     <ui.Button
                       size="small"
@@ -2084,6 +2312,7 @@ export default Plugin.define({
                       onClick={() => void handleRefresh()}
                     >
                       Refresh
+                      <span class="oss-kbd">Ctrl+R</span>
                     </ui.Button>
                   </div>
                 </div>
@@ -2098,9 +2327,11 @@ export default Plugin.define({
                       <ui.Button
                         size="small"
                         variant="ghost"
+                        icon="close"
                         onClick={() => setLlmInfo(null)}
                       >
                         Clear LLM filter
+                        <span class="oss-kbd">Alt+U</span>
                       </ui.Button>
                     </div>
                   )}
@@ -2111,38 +2342,46 @@ export default Plugin.define({
                     <span>
                       <strong>{checkedIds().size}</strong> selected (right-click any row for tab groups)
                     </span>
-                    <ui.Button size="small" variant="contrast" onClick={openChecked}>
+                    <ui.Button size="small" variant="contrast" icon="arrow-up-right" onClick={openChecked}>
                       Open {checkedIds().size} selected
+                      <span class="oss-kbd">Enter</span>
                     </ui.Button>
-                    <ui.Button size="small" variant="neutral" onClick={bookmarkChecked}>
+                    <ui.Button size="small" variant="neutral" icon="pin" onClick={bookmarkChecked}>
                       Bookmark as group
+                      <span class="oss-kbd">Alt+G</span>
                     </ui.Button>
                     <ui.Button
                       size="small"
                       variant="neutral"
+                      icon="circle-check"
                       onClick={() => {
                         markSessionsDone([...checkedIds()], true);
                         setCheckedIds(new Set<string>());
                       }}
                     >
                       Mark Done
+                      <span class="oss-kbd">Alt+M</span>
                     </ui.Button>
                     <ui.Button
                       size="small"
                       variant="neutral"
+                      icon="clock"
                       onClick={() => {
                         markSessionsDone([...checkedIds()], false);
                         setCheckedIds(new Set<string>());
                       }}
                     >
                       Mark TBC
+                      <span class="oss-kbd">Alt+T</span>
                     </ui.Button>
                     <ui.Button
                       size="small"
                       variant="ghost"
+                      icon="close"
                       onClick={() => setCheckedIds(new Set<string>())}
                     >
                       Clear
+                      <span class="oss-kbd">Alt+0</span>
                     </ui.Button>
                   </div>
                 </Show>
@@ -2160,11 +2399,13 @@ export default Plugin.define({
                       <ui.Button
                         size="small"
                         variant="ghost"
+                        icon="checklist"
                         onClick={() => toggleCheckMany(visibleItems().map((i) => i.sessionId))}
                       >
                         {visibleItems().every((i) => checkedIds().has(i.sessionId))
                           ? "Unselect visible"
                           : "Select visible"}
+                        <span class="oss-kbd">Ctrl+A</span>
                       </ui.Button>
                     </Show>
                     <Show when={loading()}>
@@ -2420,9 +2661,11 @@ export default Plugin.define({
                             <ui.Button
                               size="small"
                               variant="neutral"
+                              icon="arrow-down-to-line"
                               onClick={() => setLimit((n) => n + 500)}
                             >
                               Load 500 more ({(result()?.total ?? 0) - items().length} remaining)
+                              <span class="oss-kbd">Alt+L</span>
                             </ui.Button>
                           </div>
                         </Show>
@@ -2473,11 +2716,13 @@ export default Plugin.define({
                     <ui.Button
                       size="small"
                       variant="ghost"
+                      icon="checklist"
                       onClick={() => toggleCheckMany(openTabsList().map((t) => t.session.id))}
                     >
                       {openTabsList().every((t) => checkedIds().has(t.session.id))
                         ? "Unselect all"
                         : "Select all"}
+                      <span class="oss-kbd">Ctrl+A</span>
                     </ui.Button>
                   </Show>
                 </div>
@@ -2486,12 +2731,14 @@ export default Plugin.define({
                     <span>
                       <strong>{checkedIds().size}</strong> tab(s) selected
                     </span>
-                    <ui.Button size="small" variant="contrast" onClick={bookmarkChecked}>
+                    <ui.Button size="small" variant="contrast" icon="pin" onClick={bookmarkChecked}>
                       Bookmark to new group…
+                      <span class="oss-kbd">Alt+G</span>
                     </ui.Button>
                     <ui.Button
                       size="small"
                       variant="danger"
+                      icon="close"
                       onClick={() => {
                         const set = checkedIds();
                         for (const t of openTabsList()) {
@@ -2501,13 +2748,16 @@ export default Plugin.define({
                       }}
                     >
                       Close selected tabs
+                      <span class="oss-kbd">Alt+C</span>
                     </ui.Button>
                     <ui.Button
                       size="small"
                       variant="ghost"
+                      icon="close-small"
                       onClick={() => setCheckedIds(new Set<string>())}
                     >
                       Clear
+                      <span class="oss-kbd">Alt+0</span>
                     </ui.Button>
                   </div>
                 </Show>
@@ -2645,43 +2895,62 @@ export default Plugin.define({
                               <ui.Button
                                 size="small"
                                 variant="contrast"
+                                icon="arrow-up-right"
                                 onClick={() => {
                                   openSessionsList(grp.sessions, false);
                                   dialog.close();
                                 }}
                               >
                                 Open all
+                                <span class="oss-kbd">Enter</span>
                               </ui.Button>
                               <ui.Button
                                 size="small"
                                 variant="neutral"
+                                icon="repeat"
                                 onClick={() => {
                                   openSessionsList(grp.sessions, true);
                                   dialog.close();
                                 }}
                               >
                                 Replace open tabs
+                                <span class="oss-kbd">Shift+Enter</span>
+                              </ui.Button>
+                              <ui.Button
+                                size="small"
+                                variant="neutral"
+                                icon="close"
+                                disabled={countOpenInGroup(grp.sessions) === 0}
+                                onClick={() => closeBookmarkGroup(grp)}
+                              >
+                                Close group ({countOpenInGroup(grp.sessions)})
+                                <span class="oss-kbd">Alt+C</span>
                               </ui.Button>
                               <ui.Button
                                 size="small"
                                 variant="ghost"
+                                icon="plus"
                                 onClick={() => addSessionsToGroup(grp.id, getCurrentOpenBookmarkedSessions())}
                               >
-                                + Add open tabs
+                                Add open tabs
+                                <span class="oss-kbd">Alt+=</span>
                               </ui.Button>
                               <ui.Button
                                 size="small"
                                 variant="ghost"
+                                icon="pencil-line"
                                 onClick={() => {
                                   setRenamingGroupId(grp.id);
                                   setRenameGroupText(grp.name);
                                 }}
                               >
                                 Rename
+                                <span class="oss-kbd">F2</span>
                               </ui.Button>
                               <ui.Button
                                 size="small"
                                 variant="danger"
+                                icon="trash"
                                 onClick={() => {
                                   ctx.stores.bookmarks.update((draft) => {
                                     draft.groups = draft.groups.filter((x) => x.id !== grp.id);
@@ -2689,6 +2958,7 @@ export default Plugin.define({
                                 }}
                               >
                                 Delete
+                                <span class="oss-kbd">Del</span>
                               </ui.Button>
                             </div>
                           </div>
@@ -2718,6 +2988,7 @@ export default Plugin.define({
                               <ui.Button
                                 size="small"
                                 variant="contrast"
+                                icon="check"
                                 disabled={!renameGroupText().trim()}
                                 onClick={() => {
                                   const trimmed = renameGroupText().trim();
@@ -2733,13 +3004,16 @@ export default Plugin.define({
                                 }}
                               >
                                 Save
+                                <span class="oss-kbd">Enter</span>
                               </ui.Button>
                               <ui.Button
                                 size="small"
                                 variant="ghost"
+                                icon="close"
                                 onClick={() => setRenamingGroupId(null)}
                               >
                                 Cancel
+                                <span class="oss-kbd">Esc</span>
                               </ui.Button>
                             </div>
                           </Show>
