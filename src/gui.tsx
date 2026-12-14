@@ -447,6 +447,10 @@ const STYLES = `
   gap: 8px;
   background: color-mix(in oklch, currentColor 2.5%, transparent);
 }
+.oss-group-card[data-active="true"] {
+  border-color: color-mix(in oklch, #3b82f6 45%, transparent);
+  background: color-mix(in oklch, #3b82f6 7%, transparent);
+}
 .oss-group-hdr {
   display: flex;
   align-items: center;
@@ -1170,6 +1174,7 @@ export default Plugin.define({
         } | null>(null);
         const [error, setError] = createSignal<string | null>(null);
         const [selectedSessionId, setSelectedSessionId] = createSignal<string | undefined>(undefined);
+        const [selectedGroupId, setSelectedGroupId] = createSignal<string | undefined>(undefined);
         const [checkedIds, setCheckedIds] = createSignal<Set<string>>(new Set());
         const [lastCheckedId, setLastCheckedId] = createSignal<string | undefined>(undefined);
         const [showPrompts, setShowPrompts] = createSignal(false);
@@ -1587,12 +1592,26 @@ export default Plugin.define({
         const activeNavIds = createMemo<string[]>(() => {
           if (viewMode() === "sessions") return visibleItems().map((i) => i.sessionId);
           if (viewMode() === "openTabs") return openTabsList().map((t) => t.session.id);
+          if (viewMode() === "bookmarks") return bookmarkGroups().map((g) => g.id);
           return [];
         });
 
         const moveSelection = (delta: number) => {
           const ids = activeNavIds();
           if (ids.length === 0) return;
+          if (viewMode() === "bookmarks") {
+            const cur = selectedGroupId() ? ids.indexOf(selectedGroupId()!) : -1;
+            const nextIdx =
+              cur === -1
+                ? delta > 0
+                  ? 0
+                  : ids.length - 1
+                : (cur + delta + ids.length) % ids.length;
+            const nextId = ids[nextIdx];
+            setSelectedGroupId(nextId);
+            listEl?.querySelector(`[data-group-id="${nextId}"]`)?.scrollIntoView({ block: "nearest" });
+            return;
+          }
           const cur = selectedSessionId() ? ids.indexOf(selectedSessionId()!) : -1;
           const nextIdx =
             cur === -1
@@ -1690,11 +1709,9 @@ export default Plugin.define({
             e.key === "ArrowDown" ||
             ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "n")
           ) {
-            if (viewMode() === "sessions" || viewMode() === "openTabs") {
-              e.preventDefault();
-              e.stopPropagation();
-              moveSelection(1);
-            }
+            e.preventDefault();
+            e.stopPropagation();
+            moveSelection(1);
             return;
           }
 
@@ -1702,11 +1719,9 @@ export default Plugin.define({
             e.key === "ArrowUp" ||
             ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "p")
           ) {
-            if (viewMode() === "sessions" || viewMode() === "openTabs") {
-              e.preventDefault();
-              e.stopPropagation();
-              moveSelection(-1);
-            }
+            e.preventDefault();
+            e.stopPropagation();
+            moveSelection(-1);
             return;
           }
 
@@ -1746,9 +1761,18 @@ export default Plugin.define({
             return;
           }
 
-          if (e.key === "Enter" && !e.isComposing && (viewMode() === "sessions" || viewMode() === "openTabs")) {
+          if (e.key === "Enter" && !e.isComposing) {
             e.preventDefault();
             e.stopPropagation();
+            if (viewMode() === "bookmarks") {
+              const gid = selectedGroupId() ?? bookmarkGroups()[0]?.id;
+              const grp = bookmarkGroups().find((g) => g.id === gid);
+              if (grp) {
+                openSessionsList(grp.sessions, false);
+                dialog.close();
+              }
+              return;
+            }
             if (checkedIds().size > 0) {
               openChecked();
             } else if (viewMode() === "openTabs") {
@@ -2493,18 +2517,23 @@ export default Plugin.define({
               </Show>
 
               <Show when={viewMode() === "bookmarks"}>
-                <div class="oss-list">
+                <div class="oss-list" ref={listEl} tabIndex={-1}>
                   <Show
                     when={bookmarkGroups().length > 0}
                     fallback={
                       <div class="oss-empty">
-                        No bookmarked tab groups yet. Select multiple tabs on the tab bar (Ctrl/Shift+Click) and right-click, or select rows in Sessions / Open tabs.
+                        No bookmarked tab groups yet. Click "Bookmark all open" above, select multiple tabs on the tab bar (Ctrl/Shift+Click) and right-click, or select rows in Sessions / Open tabs.
                       </div>
                     }
                   >
                     <For each={bookmarkGroups()}>
                       {(grp) => (
-                        <div class="oss-group-card">
+                        <div
+                          class="oss-group-card"
+                          data-group-id={grp.id}
+                          data-active={(selectedGroupId() ?? bookmarkGroups()[0]?.id) === grp.id ? "true" : "false"}
+                          onMouseEnter={() => setSelectedGroupId(grp.id)}
+                        >
                           <div class="oss-group-hdr">
                             <div class="oss-group-title-row">
                               <button
@@ -2727,29 +2756,17 @@ export default Plugin.define({
       Command,
       (): Command => ({
         id: "open-bookmark-group",
-        title: "Open bookmarked tab group",
-        description: "Pick a saved tab group to open its sessions",
-        keywords: "bookmark tab group open restore",
+        title: "Bookmarked tab groups (open or create)",
+        description: "Open, create, rename, or manage saved Chrome-style tab groups",
+        keywords: "bookmark tab group open create restore",
         section: "navigation",
         bind: "mod+shift+b",
-        run: async () => {
+        run: () => {
           const groups = ctx.stores.bookmarks.value.groups;
-          if (groups.length === 0) {
-            openSearchDialog("bookmarks");
-            return;
-          }
-          const picked = await ctx.dialogs.select({
-            title: "Open bookmarked tab group",
-            placeholder: "Pick a saved tab group",
-            options: groups.map((g) => ({
-              title: g.name,
-              description: `${g.sessions.length} sessions · ${g.sessions.map((s) => s.title).slice(0, 3).join(", ")}`,
-              value: g.id,
-            })),
-          });
-          if (!picked) return;
-          const grp = groups.find((g) => g.id === picked);
-          if (grp) openSessionsList(grp.sessions, false);
+          openSearchDialog(
+            "bookmarks",
+            groups.length === 0 ? getCurrentOpenBookmarkedSessions() : undefined,
+          );
         },
       }),
     );
