@@ -67,6 +67,7 @@ const STYLES = `
   gap: 10px;
   height: min(74vh, 700px);
   min-height: 400px;
+  outline: none;
 }
 .oss-nav-tabs {
   display: flex;
@@ -2218,6 +2219,48 @@ export default Plugin.define({
         document.addEventListener("keydown", onDialogKeyDown, true);
         onCleanup(() => document.removeEventListener("keydown", onDialogKeyDown, true));
 
+        // Prevent Kobalte non-modal Dialog onFocusOutside from auto-dismissing when a clicked/collapsed
+        // button unmounts, disables (busy), or CommandPalette returns focus outside the dialog.
+        const isOurDialogTopmost = (): boolean => {
+          if (!rootEl || !rootEl.isConnected) return false;
+          const ourLayer = rootEl.closest("[data-dialog-layer]");
+          if (!ourLayer) return false;
+          const allLayers = document.querySelectorAll("[data-dialog-layer]");
+          return allLayers.length > 0 && allLayers[allLayers.length - 1] === ourLayer;
+        };
+
+        const onGuardFocusIn = (e: FocusEvent) => {
+          if (!isOurDialogTopmost()) return;
+          const dialogContent = rootEl?.closest('[data-slot="dialog-content"]');
+          if (!dialogContent) return;
+          const target = e.target;
+          if (target instanceof Node) {
+            if (dialogContent.contains(target)) return;
+            if (target instanceof Element && target.closest(".oss-ctx-menu")) return;
+          }
+          e.stopImmediatePropagation();
+          queueMicrotask(() => {
+            if (!isOurDialogTopmost()) return;
+            const targetFocus =
+              (listEl && listEl.isConnected ? listEl : rootEl) ??
+              dialogContent.querySelector<HTMLElement>("input, button");
+            targetFocus?.focus({ preventScroll: true });
+          });
+        };
+
+        const onGuardFocusOutside = (e: Event) => {
+          if (!isOurDialogTopmost()) return;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        };
+
+        document.addEventListener("focusin", onGuardFocusIn, true);
+        document.addEventListener("interactOutside.focusOutside", onGuardFocusOutside, true);
+        onCleanup(() => {
+          document.removeEventListener("focusin", onGuardFocusIn, true);
+          document.removeEventListener("interactOutside.focusOutside", onGuardFocusOutside, true);
+        });
+
         return (
           <ui.Dialog
             title="All sessions, prompts & tab groups"
@@ -2264,7 +2307,7 @@ export default Plugin.define({
               </div>
             }
           >
-            <div class="oss-root" ref={rootEl}>
+            <div class="oss-root" ref={rootEl} tabIndex={-1}>
               <div class="oss-nav-tabs">
                 <div class="oss-nav-pills">
                   <ui.Button
