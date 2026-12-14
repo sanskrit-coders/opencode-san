@@ -64,6 +64,9 @@ describe("SessionSearchIndex", () => {
     src.query(
       "INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).run("ses_arch3", "p1", null, "arch", "/work/repo-a", "Archived old session", "2", 500, 900, 950, "succeeded");
+    src.query(
+      "INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run("ses_probe4", "p3", null, "probe", "/tmp/github-san-opencode-e2e-Z11Gvp", "probe.md", "2", 1800, 3500, null, "succeeded");
 
     src.query(
       "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)"
@@ -81,12 +84,16 @@ describe("SessionSearchIndex", () => {
 
     const index = new SessionSearchIndex(paths);
     try {
-      // Browse mode excludes child sessions and archived by default.
+      // Browse mode excludes child sessions, archived, and /tmp probe sessions by default.
       const browse = await index.search({ query: "" });
       expect(browse.total).toBe(2);
-      expect(browse.indexedSessions).toBe(3);
+      expect(browse.indexedSessions).toBe(4);
       expect(browse.indexedPrompts).toBe(2);
       expect(browse.items.map((i) => i.sessionId)).toEqual(["ses_beta2", "ses_alpha1"]);
+
+      const withTmp = await index.search({ query: "", includeEphemeral: true });
+      expect(withTmp.total).toBe(3);
+      expect(withTmp.items.some((i) => i.sessionId === "ses_probe4")).toBe(true);
 
       // Archived toggle reveals archived session.
       const withArch = await index.search({ query: "", includeArchived: true });

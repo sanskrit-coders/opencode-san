@@ -109,9 +109,54 @@ const STYLES = `
 }
 .oss-row-top {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+.oss-row-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.oss-active-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.oss-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.oss-dot-running {
+  background: #22c55e;
+  box-shadow: 0 0 0 2px color-mix(in oklch, #22c55e 28%, transparent);
+}
+.oss-dot-attention {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px color-mix(in oklch, #f59e0b 28%, transparent);
+}
+.oss-dot-open {
+  background: #3b82f6;
+}
+.oss-badge-running {
+  color: #16a34a;
+  border-color: color-mix(in oklch, #22c55e 40%, transparent);
+  background: color-mix(in oklch, #22c55e 12%, transparent);
+}
+.oss-badge-attention {
+  color: #d97706;
+  border-color: color-mix(in oklch, #f59e0b 40%, transparent);
+  background: color-mix(in oklch, #f59e0b 12%, transparent);
+}
+.oss-badge-open {
+  color: #2563eb;
+  border-color: color-mix(in oklch, #3b82f6 38%, transparent);
+  background: color-mix(in oklch, #3b82f6 10%, transparent);
 }
 .oss-row-title {
   font-size: 13.5px;
@@ -214,6 +259,10 @@ export default Plugin.define({
 
       const currentDir = ctx.sessions.current()?.directory;
       const ui = ctx.ui;
+      const getBuiltinServerId = () =>
+        ctx.servers
+          .list()
+          .find((id) => ctx.servers.get(id)?.builtin) ?? "sidecar";
 
       const handle = ctx.dialogs.open((dialog) => {
         const [query, setQuery] = createSignal("");
@@ -228,6 +277,43 @@ export default Plugin.define({
         const [showPrompts, setShowPrompts] = createSignal(false);
         const [promptsLoading, setPromptsLoading] = createSignal(false);
         const [prompts, setPrompts] = createSignal<readonly SessionPromptEntry[]>([]);
+
+        const liveState = createMemo(() => {
+          const server = ctx.servers.get(getBuiltinServerId());
+          const data = server?.data;
+          const runningRoots = new Set<string>();
+          const attentionRoots = new Set<string>();
+          if (data) {
+            for (const sid of data.session.active()) {
+              runningRoots.add(data.session.root(sid));
+            }
+            for (const sid of data.session.permission.sessions()) {
+              attentionRoots.add(data.session.root(sid));
+            }
+            for (const sid of data.session.form.sessions()) {
+              attentionRoots.add(data.session.root(sid));
+            }
+          }
+          const openTabs = new Set<string>();
+          let focusedSessionId: string | undefined;
+          for (const tab of ctx.tabs.list()) {
+            const sid = tab.session?.id;
+            if (!sid) continue;
+            const root = data ? data.session.root(sid) : sid;
+            openTabs.add(root);
+            if (tab.active) focusedSessionId = root;
+          }
+          return { runningRoots, attentionRoots, openTabs, focusedSessionId };
+        });
+
+        const getSessionStatus = (sessionId: string) => {
+          const live = liveState();
+          if (live.attentionRoots.has(sessionId)) return "attention" as const;
+          if (live.runningRoots.has(sessionId)) return "running" as const;
+          if (live.focusedSessionId === sessionId) return "focused" as const;
+          if (live.openTabs.has(sessionId)) return "open" as const;
+          return "idle" as const;
+        };
 
         let listEl: HTMLDivElement | undefined;
         let searchSeq = 0;
@@ -460,40 +546,81 @@ export default Plugin.define({
                       }
                     >
                       <For each={items()}>
-                        {(item, idx) => (
-                          <button
-                            type="button"
-                            class="oss-row"
-                            data-idx={idx()}
-                            data-active={selectedIdx() === idx() ? "true" : "false"}
-                            onMouseEnter={() => setSelectedIdx(idx())}
-                            onClick={() => openSelected(item)}
-                          >
-                            <div class="oss-row-top">
-                              <span class="oss-row-title">{item.title}</span>
-                              <span class="oss-row-date">{formatDate(item.timeUpdated)}</span>
-                            </div>
-                            <div class="oss-row-sub">
-                              <span class="oss-dir">{shortDir(item.directory)}</span>
-                              <span class="oss-badge">{item.promptCount} prompts</span>
-                              <Show when={item.matchSource !== "browse"}>
-                                <span class="oss-badge">matched: {item.matchSource}</span>
+                        {(item, idx) => {
+                          const status = () => getSessionStatus(item.sessionId);
+                          return (
+                            <button
+                              type="button"
+                              class="oss-row"
+                              data-idx={idx()}
+                              data-active={selectedIdx() === idx() ? "true" : "false"}
+                              onMouseEnter={() => setSelectedIdx(idx())}
+                              onClick={() => openSelected(item)}
+                            >
+                              <div class="oss-row-top">
+                                <div class="oss-row-title-wrap">
+                                  <Show when={status() === "running"}>
+                                    <span class="oss-active-icon" title="Running right now">
+                                      <span class="oss-dot oss-dot-running" />
+                                      <ui.Icon name="bolt" size="small" />
+                                    </span>
+                                  </Show>
+                                  <Show when={status() === "attention"}>
+                                    <span class="oss-active-icon" title="Needs approval or input">
+                                      <span class="oss-dot oss-dot-attention" />
+                                      <ui.Icon name="circle-exclamation" size="small" />
+                                    </span>
+                                  </Show>
+                                  <Show when={status() === "focused"}>
+                                    <span class="oss-active-icon" title="Current active tab">
+                                      <span class="oss-dot oss-dot-open" />
+                                      <ui.Icon name="status-active" size="small" />
+                                    </span>
+                                  </Show>
+                                  <Show when={status() === "open"}>
+                                    <span class="oss-active-icon" title="Open in a tab">
+                                      <span class="oss-dot oss-dot-open" />
+                                      <ui.Icon name="eye" size="small" />
+                                    </span>
+                                  </Show>
+                                  <span class="oss-row-title">{item.title}</span>
+                                </div>
+                                <span class="oss-row-date">{formatDate(item.timeUpdated)}</span>
+                              </div>
+                              <div class="oss-row-sub">
+                                <span class="oss-dir">{shortDir(item.directory)}</span>
+                                <Show when={status() === "running"}>
+                                  <span class="oss-badge oss-badge-running">running</span>
+                                </Show>
+                                <Show when={status() === "attention"}>
+                                  <span class="oss-badge oss-badge-attention">needs input</span>
+                                </Show>
+                                <Show when={status() === "focused"}>
+                                  <span class="oss-badge oss-badge-open">current tab</span>
+                                </Show>
+                                <Show when={status() === "open"}>
+                                  <span class="oss-badge oss-badge-open">open tab</span>
+                                </Show>
+                                <span class="oss-badge">{item.promptCount} prompts</span>
+                                <Show when={item.matchSource !== "browse"}>
+                                  <span class="oss-badge">matched: {item.matchSource}</span>
+                                </Show>
+                                <Show when={item.archived}>
+                                  <span class="oss-badge">archived</span>
+                                </Show>
+                                <Show when={item.outcome === "failed"}>
+                                  <span class="oss-badge">failed</span>
+                                </Show>
+                                <span style={{ opacity: "0.55", "font-family": "monospace" }}>
+                                  {item.sessionId.slice(0, 14)}
+                                </span>
+                              </div>
+                              <Show when={item.snippet}>
+                                <div class="oss-snippet">{item.snippet}</div>
                               </Show>
-                              <Show when={item.archived}>
-                                <span class="oss-badge">archived</span>
-                              </Show>
-                              <Show when={item.outcome === "failed"}>
-                                <span class="oss-badge">failed</span>
-                              </Show>
-                              <span style={{ opacity: "0.55", "font-family": "monospace" }}>
-                                {item.sessionId.slice(0, 14)}
-                              </span>
-                            </div>
-                            <Show when={item.snippet}>
-                              <div class="oss-snippet">{item.snippet}</div>
-                            </Show>
-                          </button>
-                        )}
+                            </button>
+                          );
+                        }}
                       </For>
                       <Show when={(result()?.total ?? 0) > items().length}>
                         <div class="oss-footer-row">

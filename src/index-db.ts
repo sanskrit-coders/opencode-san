@@ -384,6 +384,7 @@ export class SessionSearchIndex {
     const counts = await this.sync(false);
     const query = (input.query || "").trim();
     const includeArchived = input.includeArchived === true;
+    const includeEphemeral = input.includeEphemeral === true;
     const directory = input.directory?.trim() || "";
     const limit = Math.min(Math.max(input.limit ?? 80, 1), 500);
     const offset = Math.max(input.offset ?? 0, 0);
@@ -392,6 +393,9 @@ export class SessionSearchIndex {
     const filterArgs: Array<string | number> = [];
     if (!includeArchived) {
       whereParts.push("s.time_archived IS NULL");
+    }
+    if (!includeEphemeral && !directory.startsWith("/tmp")) {
+      whereParts.push("s.directory != '/tmp' AND s.directory NOT LIKE '/tmp/%' AND s.directory != '/var/tmp' AND s.directory NOT LIKE '/var/tmp/%'");
     }
     if (directory) {
       whereParts.push("s.directory = ?");

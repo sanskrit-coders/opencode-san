@@ -4,6 +4,7 @@ export interface SearchSessionsInput {
   readonly query: string;
   readonly directory?: string;
   readonly includeArchived?: boolean;
+  readonly includeEphemeral?: boolean;
   readonly limit?: number;
   readonly offset?: number;
 }
@@ -59,6 +60,7 @@ export const SessionSearchRpc = Rpc.define({
           query: { type: "string" },
           directory: { type: "string" },
           includeArchived: { type: "boolean" },
+          includeEphemeral: { type: "boolean" },
           limit: { type: "integer" },
           offset: { type: "integer" },
         },
