@@ -5,6 +5,8 @@ export interface SearchSessionsInput {
   readonly directory?: string;
   readonly includeArchived?: boolean;
   readonly includeEphemeral?: boolean;
+  readonly onlySessionIds?: readonly string[];
+  readonly excludeSessionIds?: readonly string[];
   readonly limit?: number;
   readonly offset?: number;
 }
@@ -51,6 +53,24 @@ export interface RefreshIndexOutput {
   readonly syncedMs: number;
 }
 
+export interface FindUnfinishedInput {
+  readonly excludeSessionIds?: readonly string[];
+  readonly directory?: string;
+  readonly includeArchived?: boolean;
+  readonly limit?: number;
+}
+
+export interface UnfinishedSessionMatch {
+  readonly sessionId: string;
+  readonly reason: string;
+}
+
+export interface FindUnfinishedOutput {
+  readonly scanned: number;
+  readonly model: string;
+  readonly matches: readonly UnfinishedSessionMatch[];
+}
+
 export const SessionSearchRpc = Rpc.define({
   id: "opencode-san.session-search",
   methods: {
@@ -62,6 +82,8 @@ export const SessionSearchRpc = Rpc.define({
           directory: { type: "string" },
           includeArchived: { type: "boolean" },
           includeEphemeral: { type: "boolean" },
+          onlySessionIds: { type: "array", items: { type: "string" } },
+          excludeSessionIds: { type: "array", items: { type: "string" } },
           limit: { type: "integer" },
           offset: { type: "integer" },
         },
@@ -156,6 +178,39 @@ export const SessionSearchRpc = Rpc.define({
           syncedMs: { type: "integer" },
         },
         required: ["indexedSessions", "indexedPrompts", "syncedMs"],
+        additionalProperties: false,
+      },
+    },
+    findUnfinished: {
+      input: {
+        type: "object",
+        properties: {
+          excludeSessionIds: { type: "array", items: { type: "string" } },
+          directory: { type: "string" },
+          includeArchived: { type: "boolean" },
+          limit: { type: "integer" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          scanned: { type: "integer" },
+          model: { type: "string" },
+          matches: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                sessionId: { type: "string" },
+                reason: { type: "string" },
+              },
+              required: ["sessionId", "reason"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["scanned", "model", "matches"],
         additionalProperties: false,
       },
     },

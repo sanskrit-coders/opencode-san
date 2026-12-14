@@ -1,6 +1,6 @@
 use opencode_san_core::{
-    get_default_paths, SearchSessionsInput, SessionPromptsInput, SessionPromptsOutput,
-    SessionSearchIndex,
+    get_default_paths, CandidatesInput, SearchSessionsInput, SessionPromptsInput,
+    SessionPromptsOutput, SessionSearchIndex,
 };
 use std::env;
 use std::io::{self, Read};
@@ -81,6 +81,31 @@ fn main() {
                 }
                 Err(e) => {
                     eprintln!("prompts error: {e}");
+                    process::exit(1);
+                }
+            }
+        }
+        "candidates" => {
+            let mut raw = String::new();
+            if let Err(e) = io::stdin().read_to_string(&mut raw) {
+                eprintln!("stdin read error: {e}");
+                process::exit(1);
+            }
+            let input: CandidatesInput = if raw.trim().is_empty() {
+                CandidatesInput::default()
+            } else {
+                match serde_json::from_str(&raw) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("invalid candidates JSON: {e}");
+                        process::exit(1);
+                    }
+                }
+            };
+            match index.candidates(&input) {
+                Ok(list) => println!("{}", serde_json::to_string(&list).unwrap()),
+                Err(e) => {
+                    eprintln!("candidates error: {e}");
                     process::exit(1);
                 }
             }

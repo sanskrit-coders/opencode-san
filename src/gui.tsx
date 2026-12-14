@@ -1,14 +1,66 @@
 import { Schema } from "effect";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { Command, Plugin, Store, Style, TitlebarItem, type DialogHandle } from "@opencode/plugin/gui";
+import { Command, Plugin, Slot, Store, Style, TitlebarItem, type DialogHandle } from "@opencode/plugin/gui";
 import {
   SessionSearchRpc,
+  type FindUnfinishedOutput,
   type SearchSessionsOutput,
   type SessionPromptEntry,
   type SessionSearchItem,
 } from "./rpc.js";
 
 const STYLES = `
+[data-titlebar-tab-slot][data-oss-tab-selected="true"] {
+  outline: 2px solid #3b82f6 !important;
+  outline-offset: -2px !important;
+  border-radius: 6px !important;
+  background: color-mix(in oklch, #3b82f6 14%, transparent) !important;
+}
+.oss-ctx-menu {
+  position: fixed;
+  z-index: 99999;
+  min-width: 230px;
+  max-width: 300px;
+  padding: 5px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in oklch, currentColor 18%, transparent);
+  background: var(--v2-surface-surface-raised, var(--surface-raised-base, #1f2328));
+  color: var(--v2-text-text-base, inherit);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+}
+.oss-ctx-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  font-size: 12.5px;
+}
+.oss-ctx-item:hover {
+  background: color-mix(in oklch, currentColor 10%, transparent);
+}
+.oss-ctx-sep {
+  height: 1px;
+  margin: 3px 4px;
+  background: color-mix(in oklch, currentColor 14%, transparent);
+}
+.oss-ctx-label {
+  padding: 4px 9px 2px;
+  font-size: 11px;
+  opacity: 0.6;
+  font-weight: 600;
+}
 .oss-root {
   display: flex;
   flex-direction: column;
@@ -23,11 +75,13 @@ const STYLES = `
   gap: 8px;
   border-bottom: 1px solid color-mix(in oklch, currentColor 12%, transparent);
   padding-bottom: 8px;
+  flex-wrap: wrap;
 }
 .oss-nav-pills {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }
 .oss-toolbar {
   display: flex;
@@ -36,8 +90,8 @@ const STYLES = `
   gap: 8px;
 }
 .oss-search-wrap {
-  flex: 1 1 260px;
-  min-width: 200px;
+  flex: 1 1 240px;
+  min-width: 180px;
 }
 .oss-controls {
   display: flex;
@@ -63,6 +117,19 @@ const STYLES = `
   border: 1px solid color-mix(in oklch, #3b82f6 35%, transparent);
   background: color-mix(in oklch, #3b82f6 10%, transparent);
   font-size: 12.5px;
+  flex-wrap: wrap;
+}
+.oss-llm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklch, #f59e0b 38%, transparent);
+  background: color-mix(in oklch, #f59e0b 10%, transparent);
+  font-size: 12.5px;
+  flex-wrap: wrap;
 }
 .oss-body {
   display: flex;
@@ -127,6 +194,10 @@ const STYLES = `
   background: color-mix(in oklch, currentColor 10%, transparent);
   border-color: color-mix(in oklch, currentColor 20%, transparent);
 }
+.oss-row-wrap[data-checked="true"] {
+  border-color: color-mix(in oklch, #3b82f6 42%, transparent);
+  background: color-mix(in oklch, #3b82f6 8%, transparent);
+}
 .oss-check-wrap {
   padding-top: 8px;
   padding-left: 4px;
@@ -152,6 +223,33 @@ const STYLES = `
   color: inherit;
   flex: 1 1 auto;
   min-width: 0;
+}
+.oss-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 4px;
+  flex-shrink: 0;
+}
+.oss-status-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  cursor: pointer;
+  border: 1px solid color-mix(in oklch, currentColor 20%, transparent);
+  background: color-mix(in oklch, currentColor 5%, transparent);
+  color: inherit;
+}
+.oss-status-btn:hover {
+  background: color-mix(in oklch, currentColor 12%, transparent);
+}
+.oss-status-done {
+  color: #16a34a;
+  border-color: color-mix(in oklch, #22c55e 40%, transparent);
+  background: color-mix(in oklch, #22c55e 12%, transparent);
 }
 .oss-row-top {
   display: flex;
@@ -209,6 +307,11 @@ const STYLES = `
   font-size: 10.5px;
   opacity: 0.9;
 }
+.oss-badge-llm {
+  color: #d97706;
+  border-color: color-mix(in oklch, #f59e0b 42%, transparent);
+  background: color-mix(in oklch, #f59e0b 12%, transparent);
+}
 .oss-row-title {
   font-size: 13.5px;
   font-weight: 550;
@@ -229,14 +332,14 @@ const STYLES = `
   gap: 6px;
   flex-wrap: wrap;
   font-size: 11.5px;
-  opacity: 0.74;
+  opacity: 0.76;
 }
 .oss-dir {
   font-family: monospace;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 340px;
+  max-width: 320px;
 }
 .oss-badge {
   display: inline-flex;
@@ -452,6 +555,12 @@ const definition = Plugin.define({
       }),
       { groups: [] },
     ),
+    doneSessions: Store.global(
+      Schema.Struct({
+        ids: Schema.Array(Schema.String),
+      }),
+      { ids: [] },
+    ),
   },
 });
 
@@ -591,6 +700,16 @@ function shortModel(model: string): string {
   return slash >= 0 ? model.slice(slash + 1) : model;
 }
 
+interface ContextMenuState {
+  readonly x: number;
+  readonly y: number;
+  readonly sessions: readonly BookmarkedSession[];
+  readonly tabKeys?: readonly string[];
+  readonly showOpenAction?: boolean;
+  readonly showCloseTabsAction?: boolean;
+  readonly onDone?: () => void;
+}
+
 export default Plugin.define({
   ...definition,
   setup(ctx) {
@@ -598,6 +717,21 @@ export default Plugin.define({
 
     const getBuiltinServerId = () =>
       ctx.servers.list().find((id) => ctx.servers.get(id)?.builtin) ?? "sidecar";
+
+    const doneSet = createMemo(() => new Set(ctx.stores.doneSessions.value.ids));
+    const isSessionDone = (sessionId: string) => doneSet().has(sessionId);
+
+    const markSessionsDone = (sessionIds: readonly string[], done: boolean) => {
+      if (sessionIds.length === 0) return;
+      ctx.stores.doneSessions.update((draft) => {
+        const set = new Set(draft.ids);
+        for (const id of sessionIds) {
+          if (done) set.add(id);
+          else set.delete(id);
+        }
+        draft.ids = [...set];
+      });
+    };
 
     // Remember and reopen open session tabs across GUI restarts/starts.
     let restoredOnStartup = false;
@@ -624,7 +758,6 @@ export default Plugin.define({
               { focus: saved.activeId === entry.id },
             );
           }
-          // Skip recording until the restored tabs settle in ctx.tabs.list().
           return;
         }
       }
@@ -663,22 +796,26 @@ export default Plugin.define({
       });
     };
 
+    const tabToBookmarkedSession = (tab: ReturnType<typeof ctx.tabs.list>[number]): BookmarkedSession | undefined => {
+      if (!tab.session) return undefined;
+      const data = ctx.servers.get(tab.session.server.id)?.data ?? ctx.servers.get(getBuiltinServerId())?.data;
+      const info = data?.session.get(tab.session.id);
+      return {
+        server: tab.session.server.id,
+        id: tab.session.id,
+        title: info?.title?.trim() || tab.session.id,
+        directory: tab.session.location?.directory || info?.location?.directory || "",
+      };
+    };
+
     const getCurrentOpenBookmarkedSessions = (): BookmarkedSession[] => {
-      const builtin = getBuiltinServerId();
-      const serverData = ctx.servers.get(builtin)?.data;
       const out: BookmarkedSession[] = [];
       const seen = new Set<string>();
       for (const tab of ctx.tabs.list()) {
-        if (!tab.session || seen.has(tab.session.id)) continue;
-        seen.add(tab.session.id);
-        const data = ctx.servers.get(tab.session.server.id)?.data ?? serverData;
-        const info = data?.session.get(tab.session.id);
-        out.push({
-          server: tab.session.server.id,
-          id: tab.session.id,
-          title: info?.title?.trim() || tab.session.id,
-          directory: tab.session.location?.directory || info?.location?.directory || "",
-        });
+        const b = tabToBookmarkedSession(tab);
+        if (!b || seen.has(b.id)) continue;
+        seen.add(b.id);
+        out.push(b);
       }
       return out;
     };
@@ -718,9 +855,275 @@ export default Plugin.define({
       return true;
     };
 
+    const addSessionsToGroup = (groupId: string, sessions: readonly BookmarkedSession[]) => {
+      if (sessions.length === 0) return;
+      let groupName = "";
+      let addedCount = 0;
+      ctx.stores.bookmarks.update((draft) => {
+        const g = draft.groups.find((x) => x.id === groupId);
+        if (!g) return;
+        groupName = g.name;
+        const seen = new Set(g.sessions.map((s) => s.id));
+        for (const s of sessions) {
+          if (!seen.has(s.id)) {
+            g.sessions.push({ ...s });
+            seen.add(s.id);
+            addedCount++;
+          }
+        }
+        g.updatedAt = Date.now();
+      });
+      if (groupName) {
+        ctx.toast.show({
+          variant: "success",
+          title: `Updated "${groupName}"`,
+          description: addedCount > 0 ? `Added ${addedCount} session(s)` : "All selected sessions were already in this group",
+        });
+      }
+    };
+
+    // Floating Chrome-style context menu (used by both native tab-bar multi-select and dialog rows).
+    const [ctxMenu, setCtxMenu] = createSignal<ContextMenuState | null>(null);
+    let menuEl: HTMLDivElement | undefined;
+
+    const closeCtxMenu = () => setCtxMenu(null);
+
+    const renderFloatingMenu = (m: ContextMenuState) => {
+      const groups = ctx.stores.bookmarks.value.groups;
+      const count = m.sessions.length;
+      const allDone = m.sessions.every((s) => isSessionDone(s.id));
+      const left = Math.min(m.x, Math.max(8, window.innerWidth - 270));
+      const top = Math.min(m.y, Math.max(8, window.innerHeight - 320));
+
+      return (
+        <div
+          ref={menuEl}
+          class="oss-ctx-menu"
+          style={{ left: `${left}px`, top: `${top}px` }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div class="oss-ctx-label">
+            {count} {count === 1 ? "session" : "sessions"} selected
+          </div>
+          <button
+            type="button"
+            class="oss-ctx-item"
+            onClick={() => {
+              const target = m.sessions;
+              const doneCb = m.onDone;
+              closeCtxMenu();
+              void createBookmarkGroup(target).then((ok) => {
+                if (ok) doneCb?.();
+              });
+            }}
+          >
+            <span>Bookmark to new tab group…</span>
+            <ctx.ui.Icon name="plus" size="small" />
+          </button>
+          <Show when={groups.length > 0}>
+            <div class="oss-ctx-sep" />
+            <div class="oss-ctx-label">Add to tab group</div>
+            <For each={groups}>
+              {(g) => (
+                <button
+                  type="button"
+                  class="oss-ctx-item"
+                  onClick={() => {
+                    addSessionsToGroup(g.id, m.sessions);
+                    m.onDone?.();
+                    closeCtxMenu();
+                  }}
+                >
+                  <span style={{ display: "flex", "align-items": "center", gap: "7px", overflow: "hidden" }}>
+                    <span class="oss-dot" style={{ background: colorHex(g.color) }} />
+                    <span style={{ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
+                      {g.name}
+                    </span>
+                  </span>
+                  <span style={{ opacity: "0.6", "font-size": "11px" }}>{g.sessions.length}</span>
+                </button>
+              )}
+            </For>
+          </Show>
+          <div class="oss-ctx-sep" />
+          <Show when={m.showOpenAction}>
+            <button
+              type="button"
+              class="oss-ctx-item"
+              onClick={() => {
+                openSessionsList(m.sessions, false);
+                m.onDone?.();
+                closeCtxMenu();
+              }}
+            >
+              <span>Open {count > 1 ? `${count} sessions` : "session"}</span>
+            </button>
+          </Show>
+          <Show when={m.showCloseTabsAction && m.tabKeys && m.tabKeys.length > 0}>
+            <button
+              type="button"
+              class="oss-ctx-item"
+              onClick={() => {
+                for (const key of m.tabKeys ?? []) {
+                  ctx.tabs.close(key);
+                }
+                m.onDone?.();
+                closeCtxMenu();
+              }}
+            >
+              <span>Close {m.tabKeys!.length} open tab(s)</span>
+            </button>
+          </Show>
+          <button
+            type="button"
+            class="oss-ctx-item"
+            onClick={() => {
+              markSessionsDone(
+                m.sessions.map((s) => s.id),
+                !allDone,
+              );
+              closeCtxMenu();
+            }}
+          >
+            <span>{allDone ? "Mark as To be continued" : "Mark as Done"}</span>
+          </button>
+        </div>
+      );
+    };
+
+    // Mount global floating menu + native tab bar Shift/Ctrl multi-select + right-click support.
+    const [barSelectedKeys, setBarSelectedKeys] = createSignal<Set<string>>(new Set());
+    let lastBarTabKey: string | undefined;
+
+    createEffect(() => {
+      const selected = barSelectedKeys();
+      const slots = document.querySelectorAll<HTMLElement>("[data-titlebar-tab-slot][data-tab-key]");
+      slots.forEach((el) => {
+        const key = el.dataset.tabKey;
+        if (key && selected.has(key)) {
+          el.setAttribute("data-oss-tab-selected", "true");
+        } else {
+          el.removeAttribute("data-oss-tab-selected");
+        }
+      });
+    });
+
+    const onDocPointerDown = (e: MouseEvent) => {
+      if (ctxMenu() && menuEl && !menuEl.contains(e.target as Node)) {
+        closeCtxMenu();
+      }
+    };
+
+    const onDocClickCapture = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      const slot = target?.closest?.("[data-titlebar-tab-slot][data-tab-key]") as HTMLElement | null;
+      if (!slot) {
+        if (barSelectedKeys().size > 0 && !target?.closest?.(".oss-ctx-menu")) {
+          setBarSelectedKeys(new Set<string>());
+        }
+        return;
+      }
+      const tabKey = slot.dataset.tabKey;
+      if (!tabKey) return;
+
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        setBarSelectedKeys((prev) => {
+          const next = new Set(prev);
+          if (next.has(tabKey)) next.delete(tabKey);
+          else next.add(tabKey);
+          return next;
+        });
+        lastBarTabKey = tabKey;
+      } else if (e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        const ordered = ctx.tabs.list().map((t) => t.key);
+        const anchor = lastBarTabKey ?? ctx.tabs.list().find((t) => t.active)?.key ?? tabKey;
+        const a = ordered.indexOf(anchor);
+        const b = ordered.indexOf(tabKey);
+        if (a !== -1 && b !== -1) {
+          const [lo, hi] = a <= b ? [a, b] : [b, a];
+          setBarSelectedKeys(new Set(ordered.slice(lo, hi + 1)));
+        } else {
+          setBarSelectedKeys(new Set([tabKey]));
+        }
+        lastBarTabKey = tabKey;
+      } else if (barSelectedKeys().size > 0) {
+        setBarSelectedKeys(new Set<string>());
+        lastBarTabKey = tabKey;
+      } else {
+        lastBarTabKey = tabKey;
+      }
+    };
+
+    const onDocContextMenuCapture = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const slot = target?.closest?.("[data-titlebar-tab-slot][data-tab-key]") as HTMLElement | null;
+      if (!slot) return;
+      const tabKey = slot.dataset.tabKey;
+      if (!tabKey) return;
+
+      const selected = barSelectedKeys();
+      const useKeys =
+        selected.size > 0 && selected.has(tabKey)
+          ? [...selected]
+          : e.ctrlKey || e.metaKey || e.shiftKey
+            ? [tabKey]
+            : [];
+
+      if (useKeys.length === 0) return;
+
+      const tabsByKey = new Map(ctx.tabs.list().map((t) => [t.key, t]));
+      const sessions: BookmarkedSession[] = [];
+      const validKeys: string[] = [];
+      for (const k of useKeys) {
+        const tab = tabsByKey.get(k);
+        const b = tab ? tabToBookmarkedSession(tab) : undefined;
+        if (b) {
+          sessions.push(b);
+          validKeys.push(k);
+        }
+      }
+      if (sessions.length === 0) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      setCtxMenu({
+        x: e.clientX,
+        y: e.clientY,
+        sessions,
+        tabKeys: validKeys,
+        showCloseTabsAction: true,
+        onDone: () => setBarSelectedKeys(new Set<string>()),
+      });
+    };
+
+    const onDocKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && ctxMenu()) {
+        closeCtxMenu();
+      }
+    };
+
+    document.addEventListener("pointerdown", onDocPointerDown, true);
+    document.addEventListener("click", onDocClickCapture, true);
+    document.addEventListener("contextmenu", onDocContextMenuCapture, true);
+    document.addEventListener("keydown", onDocKeyDown, true);
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", onDocPointerDown, true);
+      document.removeEventListener("click", onDocClickCapture, true);
+      document.removeEventListener("contextmenu", onDocContextMenuCapture, true);
+      document.removeEventListener("keydown", onDocKeyDown, true);
+    });
+
+    // Attach floating menu into window.bottom slot? Wait: position:fixed inside any portal/overlay works;
+    // even better, mount inside `window.bottom` slot or inside dialog!
+    // Mounting inside `window.bottom` ensures the floating context menu works even when the dialog is closed (on native tab bar!).
     let activeDialog: DialogHandle | undefined;
 
-    const openSearchDialog = (initialView: "sessions" | "bookmarks" = "sessions") => {
+    const openSearchDialog = (initialView: "sessions" | "openTabs" | "bookmarks" = "sessions") => {
       if (activeDialog) {
         activeDialog.close();
         activeDialog = undefined;
@@ -730,17 +1133,25 @@ export default Plugin.define({
       const ui = ctx.ui;
 
       const handle = ctx.dialogs.open((dialog) => {
-        const [viewMode, setViewMode] = createSignal<"sessions" | "bookmarks">(initialView);
+        const [viewMode, setViewMode] = createSignal<"sessions" | "openTabs" | "bookmarks">(initialView);
         const [query, setQuery] = createSignal("");
         const [scopeCurrentDir, setScopeCurrentDir] = createSignal(false);
         const [includeArchived, setIncludeArchived] = createSignal(false);
+        const [statusFilter, setStatusFilter] = createSignal<"tbc" | "all" | "done">("tbc");
         const [limit, setLimit] = createSignal(500);
         const [result, setResult] = createSignal<SearchSessionsOutput | null>(null);
         const [loading, setLoading] = createSignal(true);
         const [refreshing, setRefreshing] = createSignal(false);
+        const [llmLoading, setLlmLoading] = createSignal(false);
+        const [llmInfo, setLlmInfo] = createSignal<{
+          scanned: number;
+          model: string;
+          reasons: Map<string, string>;
+        } | null>(null);
         const [error, setError] = createSignal<string | null>(null);
         const [selectedSessionId, setSelectedSessionId] = createSignal<string | undefined>(undefined);
         const [checkedIds, setCheckedIds] = createSignal<Set<string>>(new Set());
+        const [lastCheckedId, setLastCheckedId] = createSignal<string | undefined>(undefined);
         const [showPrompts, setShowPrompts] = createSignal(false);
         const [promptsLoading, setPromptsLoading] = createSignal(false);
         const [prompts, setPrompts] = createSignal<readonly SessionPromptEntry[]>([]);
@@ -792,6 +1203,31 @@ export default Plugin.define({
         const tree = createMemo(() => buildDateTree(items()));
         const bookmarkGroups = createMemo(() => ctx.stores.bookmarks.value.groups);
 
+        const openTabsList = createMemo(() => {
+          const builtin = getBuiltinServerId();
+          const data = ctx.servers.get(builtin)?.data;
+          const out: Array<{
+            tabKey: string;
+            session: BookmarkedSession;
+            active: boolean;
+            lastModel: string;
+          }> = [];
+          for (const tab of ctx.tabs.list()) {
+            const b = tabToBookmarkedSession(tab);
+            if (!b) continue;
+            const info = data?.session.get(b.id);
+            const rawModel = info?.model;
+            const lastModel = rawModel ? `${rawModel.providerID}/${rawModel.id}` : "";
+            out.push({
+              tabKey: tab.key,
+              session: b,
+              active: tab.active,
+              lastModel,
+            });
+          }
+          return out;
+        });
+
         const defaultExpandedKeys = createMemo(() => {
           const keys = new Set<string>();
           const t = tree();
@@ -811,7 +1247,7 @@ export default Plugin.define({
         const isNodeOpen = (key: string): boolean => {
           const ov = toggles()[key];
           if (ov !== undefined) return ov;
-          if (query().trim().length > 0) return true;
+          if (query().trim().length > 0 || llmInfo() !== null) return true;
           const mode = allMode();
           if (mode === "expanded") return true;
           if (mode === "collapsed") return false;
@@ -844,18 +1280,51 @@ export default Plugin.define({
           return (sid ? vis.find((i) => i.sessionId === sid) : undefined) ?? vis[0] ?? items()[0];
         });
 
-        const checkedSessions = createMemo(() => {
+        const checkedSessions = createMemo<BookmarkedSession[]>(() => {
           const set = checkedIds();
-          return items().filter((i) => set.has(i.sessionId));
+          const builtin = getBuiltinServerId();
+          if (viewMode() === "openTabs") {
+            return openTabsList()
+              .filter((t) => set.has(t.session.id))
+              .map((t) => t.session);
+          }
+          return items()
+            .filter((i) => set.has(i.sessionId))
+            .map((i) => ({
+              server: builtin,
+              id: i.sessionId,
+              title: i.title,
+              directory: i.directory,
+            }));
         });
 
-        const toggleCheck = (sessionId: string) => {
+        const toggleCheck = (sessionId: string, shiftKey = false) => {
+          const orderedIds =
+            viewMode() === "openTabs"
+              ? openTabsList().map((t) => t.session.id)
+              : visibleItems().map((i) => i.sessionId);
+          const anchor = lastCheckedId();
+          if (shiftKey && anchor && anchor !== sessionId) {
+            const a = orderedIds.indexOf(anchor);
+            const b = orderedIds.indexOf(sessionId);
+            if (a !== -1 && b !== -1) {
+              const [lo, hi] = a <= b ? [a, b] : [b, a];
+              setCheckedIds((prev) => {
+                const next = new Set(prev);
+                for (const id of orderedIds.slice(lo, hi + 1)) next.add(id);
+                return next;
+              });
+              setLastCheckedId(sessionId);
+              return;
+            }
+          }
           setCheckedIds((prev) => {
             const next = new Set(prev);
             if (next.has(sessionId)) next.delete(sessionId);
             else next.add(sessionId);
             return next;
           });
+          setLastCheckedId(sessionId);
         };
 
         const toggleCheckMany = (sessionIds: readonly string[]) => {
@@ -872,15 +1341,32 @@ export default Plugin.define({
           });
         };
 
-        const runSearch = async (q: string, curDirOnly: boolean, archived: boolean, lim: number) => {
+        const runSearch = async (
+          q: string,
+          curDirOnly: boolean,
+          archived: boolean,
+          stFilter: "tbc" | "all" | "done",
+          doneList: readonly string[],
+          llmFilter: { reasons: Map<string, string> } | null,
+          lim: number,
+        ) => {
           const seq = ++searchSeq;
           setLoading(true);
           setError(null);
           try {
+            const onlyIds = llmFilter
+              ? [...llmFilter.reasons.keys()]
+              : stFilter === "done"
+                ? doneList
+                : undefined;
+            const excludeIds = !llmFilter && stFilter === "tbc" ? doneList : undefined;
+
             const res = (await ctx.client.rpc(SessionSearchRpc).search({
               query: q,
               directory: curDirOnly && currentDir ? currentDir : undefined,
               includeArchived: archived,
+              onlySessionIds: onlyIds,
+              excludeSessionIds: excludeIds,
               limit: lim,
               offset: 0,
             })) as SearchSessionsOutput;
@@ -902,11 +1388,14 @@ export default Plugin.define({
           const q = query();
           const curDir = scopeCurrentDir();
           const arch = includeArchived();
+          const stFilter = statusFilter();
+          const doneList = ctx.stores.doneSessions.value.ids;
+          const llmFilter = llmInfo();
           const lim = limit();
           clearTimeout(debounceTimer);
           debounceTimer = setTimeout(
             () => {
-              void runSearch(q, curDir, arch, lim);
+              void runSearch(q, curDir, arch, stFilter, doneList, llmFilter, lim);
             },
             q ? 110 : 0,
           );
@@ -949,22 +1438,14 @@ export default Plugin.define({
         const openChecked = () => {
           const list = checkedSessions();
           if (list.length === 0) return;
-          openSessionsList(list.map((s) => ({ id: s.sessionId })));
+          openSessionsList(list);
           dialog.close();
         };
 
         const bookmarkChecked = async () => {
           const list = checkedSessions();
           if (list.length === 0) return;
-          const builtin = getBuiltinServerId();
-          const ok = await createBookmarkGroup(
-            list.map((s) => ({
-              server: builtin,
-              id: s.sessionId,
-              title: s.title,
-              directory: s.directory,
-            })),
-          );
+          const ok = await createBookmarkGroup(list);
           if (ok) setCheckedIds(new Set<string>());
         };
 
@@ -972,10 +1453,77 @@ export default Plugin.define({
           setRefreshing(true);
           try {
             await ctx.client.rpc(SessionSearchRpc).refresh({});
-            await runSearch(query(), scopeCurrentDir(), includeArchived(), limit());
+            await runSearch(
+              query(),
+              scopeCurrentDir(),
+              includeArchived(),
+              statusFilter(),
+              ctx.stores.doneSessions.value.ids,
+              llmInfo(),
+              limit(),
+            );
           } finally {
             setRefreshing(false);
           }
+        };
+
+        const handleFindUnfinishedLlm = async () => {
+          setLlmLoading(true);
+          setError(null);
+          try {
+            const res = (await ctx.client.rpc(SessionSearchRpc).findUnfinished({
+              excludeSessionIds: ctx.stores.doneSessions.value.ids,
+              directory: scopeCurrentDir() && currentDir ? currentDir : undefined,
+              includeArchived: includeArchived(),
+              limit: 120,
+            })) as FindUnfinishedOutput;
+            const reasons = new Map<string, string>();
+            for (const m of res.matches) {
+              reasons.set(m.sessionId, m.reason);
+            }
+            setLlmInfo({
+              scanned: res.scanned,
+              model: res.model,
+              reasons,
+            });
+            setViewMode("sessions");
+          } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+          } finally {
+            setLlmLoading(false);
+          }
+        };
+
+        const openRowContextMenu = (
+          e: MouseEvent,
+          clickedSession: BookmarkedSession,
+          tabKey?: string,
+        ) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const checked = checkedIds();
+          let targets: BookmarkedSession[];
+          let targetTabKeys: string[] | undefined;
+          if (checked.size > 0 && checked.has(clickedSession.id)) {
+            targets = checkedSessions();
+            if (viewMode() === "openTabs") {
+              targetTabKeys = openTabsList()
+                .filter((t) => checked.has(t.session.id))
+                .map((t) => t.tabKey);
+            }
+          } else {
+            targets = [clickedSession];
+            if (tabKey) targetTabKeys = [tabKey];
+          }
+          setCtxMenu({
+            x: e.clientX,
+            y: e.clientY,
+            sessions: targets,
+            tabKeys: targetTabKeys,
+            showOpenAction: viewMode() === "sessions",
+            showCloseTabsAction: viewMode() === "openTabs",
+            onDone: () => setCheckedIds(new Set<string>()),
+          });
         };
 
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -1006,19 +1554,16 @@ export default Plugin.define({
         return (
           <ui.Dialog
             title="All sessions, prompts & tab groups"
-            description="Search titles, directories, and user prompts; select multiple sessions; or save Chrome-style bookmarked tab groups."
+            description="Browse YY/MM/DD history, mark Done/TBC, find unfinished sessions with an LLM, or right-click multi-selected tabs to bookmark into Chrome-style groups."
             size="x-large"
             footer={
               <div style={{ display: "flex", gap: "8px", width: "100%", "justify-content": "space-between", "align-items": "center" }}>
                 <span style={{ "font-size": "12px", opacity: "0.68" }}>
-                  ↑/↓ navigate · Enter open · Checkboxes for multi-open · Esc close
+                  Shift/Ctrl+click multi-select · Right-click to bookmark group · Enter open
                 </span>
                 <div style={{ display: "flex", gap: "8px" }}>
                   <Show when={viewMode() === "sessions"}>
-                    <ui.Button
-                      variant="ghost"
-                      onClick={() => setShowPrompts((v) => !v)}
-                    >
+                    <ui.Button variant="ghost" onClick={() => setShowPrompts((v) => !v)}>
                       {showPrompts() ? "Hide prompts pane" : "Inspect prompts"}
                     </ui.Button>
                   </Show>
@@ -1053,15 +1598,31 @@ export default Plugin.define({
                   <ui.Button
                     size="small"
                     variant={viewMode() === "sessions" ? "contrast" : "ghost"}
-                    onClick={() => setViewMode("sessions")}
+                    onClick={() => {
+                      setCheckedIds(new Set<string>());
+                      setViewMode("sessions");
+                    }}
                   >
                     Sessions (YY/MM/DD)
                   </ui.Button>
                   <ui.Button
                     size="small"
+                    variant={viewMode() === "openTabs" ? "contrast" : "ghost"}
+                    onClick={() => {
+                      setCheckedIds(new Set<string>());
+                      setViewMode("openTabs");
+                    }}
+                  >
+                    Open tabs ({openTabsList().length})
+                  </ui.Button>
+                  <ui.Button
+                    size="small"
                     variant={viewMode() === "bookmarks" ? "contrast" : "ghost"}
                     icon="pin"
-                    onClick={() => setViewMode("bookmarks")}
+                    onClick={() => {
+                      setCheckedIds(new Set<string>());
+                      setViewMode("bookmarks");
+                    }}
                   >
                     Bookmarked tab groups ({bookmarkGroups().length})
                   </ui.Button>
@@ -1072,7 +1633,7 @@ export default Plugin.define({
                   icon="plus"
                   onClick={() => void createBookmarkGroup(getCurrentOpenBookmarkedSessions())}
                 >
-                  Bookmark open tabs ({getCurrentOpenBookmarkedSessions().length})
+                  Bookmark all open ({getCurrentOpenBookmarkedSessions().length})
                 </ui.Button>
               </div>
 
@@ -1081,7 +1642,7 @@ export default Plugin.define({
                   <div class="oss-search-wrap">
                     <ui.TextInput
                       label="Search sessions and prompts"
-                      placeholder="Search titles, your prompts, folder path, or ses_... ID (leave empty to browse)"
+                      placeholder="Search titles, prompts, directory, or ses_... ID (empty to browse)"
                       type="search"
                       value={query()}
                       onInput={(v) => {
@@ -1093,6 +1654,28 @@ export default Plugin.define({
                     />
                   </div>
                   <div class="oss-controls">
+                    <ui.Button
+                      size="small"
+                      variant={llmInfo() ? "contrast" : "neutral"}
+                      icon="bolt"
+                      busy={llmLoading()}
+                      onClick={() => void handleFindUnfinishedLlm()}
+                    >
+                      Find unfinished (LLM)
+                    </ui.Button>
+                    <ui.Button
+                      size="small"
+                      variant={statusFilter() === "tbc" ? "contrast" : "neutral"}
+                      onClick={() =>
+                        setStatusFilter((s) => (s === "tbc" ? "all" : s === "all" ? "done" : "tbc"))
+                      }
+                    >
+                      {statusFilter() === "tbc"
+                        ? "Status: TBC only"
+                        : statusFilter() === "done"
+                          ? "Status: Done only"
+                          : "Status: All"}
+                    </ui.Button>
                     <Show when={currentDir}>
                       <ui.Button
                         size="small"
@@ -1131,16 +1714,54 @@ export default Plugin.define({
                   </div>
                 </div>
 
+                <Show when={llmInfo()}>
+                  {(info) => (
+                    <div class="oss-llm-bar">
+                      <span>
+                        LLM filter active: <strong>{info().reasons.size}</strong> unfinished out of{" "}
+                        {info().scanned} checked ({info().model})
+                      </span>
+                      <ui.Button
+                        size="small"
+                        variant="ghost"
+                        onClick={() => setLlmInfo(null)}
+                      >
+                        Clear LLM filter
+                      </ui.Button>
+                    </div>
+                  )}
+                </Show>
+
                 <Show when={checkedIds().size > 0}>
                   <div class="oss-bulk-bar">
                     <span>
-                      <strong>{checkedIds().size}</strong> selected
+                      <strong>{checkedIds().size}</strong> selected (right-click any row for tab groups)
                     </span>
                     <ui.Button size="small" variant="contrast" onClick={openChecked}>
                       Open {checkedIds().size} selected
                     </ui.Button>
                     <ui.Button size="small" variant="neutral" onClick={() => void bookmarkChecked()}>
-                      Save as tab group
+                      Bookmark as group
+                    </ui.Button>
+                    <ui.Button
+                      size="small"
+                      variant="neutral"
+                      onClick={() => {
+                        markSessionsDone([...checkedIds()], true);
+                        setCheckedIds(new Set<string>());
+                      }}
+                    >
+                      Mark Done
+                    </ui.Button>
+                    <ui.Button
+                      size="small"
+                      variant="neutral"
+                      onClick={() => {
+                        markSessionsDone([...checkedIds()], false);
+                        setCheckedIds(new Set<string>());
+                      }}
+                    >
+                      Mark TBC
                     </ui.Button>
                     <ui.Button
                       size="small"
@@ -1156,7 +1777,7 @@ export default Plugin.define({
                   <span>
                     <Show when={result()} fallback="Indexing sessions…">
                       {(r) =>
-                        `Showing ${r().items.length} of ${r().total} matches (${r().indexedSessions} sessions · ${r().indexedPrompts} user prompts indexed)`
+                        `Showing ${r().items.length} of ${r().total} matches (${r().indexedSessions} sessions · ${r().indexedPrompts} user prompts · ${doneSet().size} marked done)`
                       }
                     </Show>
                   </span>
@@ -1181,7 +1802,7 @@ export default Plugin.define({
                 <Show when={error()}>
                   {(msg) => (
                     <div class="oss-empty">
-                      Failed to search sessions: {msg()}
+                      Failed: {msg()}
                     </div>
                   )}
                 </Show>
@@ -1200,7 +1821,7 @@ export default Plugin.define({
                         when={items().length > 0}
                         fallback={
                           <div class="oss-empty">
-                            No sessions matched "{query()}".
+                            No sessions matched the current filter.
                           </div>
                         }
                       >
@@ -1273,25 +1894,45 @@ export default Plugin.define({
                                                               {(item) => {
                                                                 const status = () => getSessionStatus(item.sessionId);
                                                                 const modelLabel = () => shortModel(item.lastModel);
+                                                                const done = () => isSessionDone(item.sessionId);
+                                                                const llmReason = () => llmInfo()?.reasons.get(item.sessionId);
+                                                                const asBookmarked = (): BookmarkedSession => ({
+                                                                  server: getBuiltinServerId(),
+                                                                  id: item.sessionId,
+                                                                  title: item.title,
+                                                                  directory: item.directory,
+                                                                });
                                                                 return (
                                                                   <div
                                                                     class="oss-row-wrap"
                                                                     data-session-id={item.sessionId}
                                                                     data-active={selectedItem()?.sessionId === item.sessionId ? "true" : "false"}
+                                                                    data-checked={checkedIds().has(item.sessionId) ? "true" : "false"}
                                                                     onMouseEnter={() => setSelectedSessionId(item.sessionId)}
+                                                                    onContextMenu={(e) => openRowContextMenu(e, asBookmarked())}
                                                                   >
                                                                     <div class="oss-check-wrap">
                                                                       <input
                                                                         type="checkbox"
                                                                         class="oss-check"
                                                                         checked={checkedIds().has(item.sessionId)}
-                                                                        onChange={() => toggleCheck(item.sessionId)}
+                                                                        onClick={(e) => {
+                                                                          e.stopPropagation();
+                                                                          toggleCheck(item.sessionId, e.shiftKey);
+                                                                        }}
                                                                       />
                                                                     </div>
                                                                     <button
                                                                       type="button"
                                                                       class="oss-row"
-                                                                      onClick={() => openSelected(item)}
+                                                                      onClick={(e) => {
+                                                                        if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                                                                          e.preventDefault();
+                                                                          toggleCheck(item.sessionId, e.shiftKey);
+                                                                          return;
+                                                                        }
+                                                                        openSelected(item);
+                                                                      }}
                                                                     >
                                                                       <div class="oss-row-top">
                                                                         <div class="oss-row-title-wrap">
@@ -1337,6 +1978,13 @@ export default Plugin.define({
                                                                         <Show when={status() === "open"}>
                                                                           <span class="oss-badge oss-badge-open">open tab</span>
                                                                         </Show>
+                                                                        <Show when={llmReason()}>
+                                                                          {(reason) => (
+                                                                            <span class="oss-badge oss-badge-llm">
+                                                                              LLM: {reason()}
+                                                                            </span>
+                                                                          )}
+                                                                        </Show>
                                                                         <Show when={modelLabel()}>
                                                                           <span class="oss-badge oss-badge-model" title={item.lastModel}>
                                                                             {modelLabel()}
@@ -1352,14 +2000,25 @@ export default Plugin.define({
                                                                         <Show when={item.outcome === "failed"}>
                                                                           <span class="oss-badge">failed</span>
                                                                         </Show>
-                                                                        <span style={{ opacity: "0.55", "font-family": "monospace" }}>
-                                                                          {item.sessionId.slice(0, 14)}
-                                                                        </span>
                                                                       </div>
                                                                       <Show when={item.snippet}>
                                                                         <div class="oss-snippet">{item.snippet}</div>
                                                                       </Show>
                                                                     </button>
+                                                                    <div class="oss-row-actions">
+                                                                      <button
+                                                                        type="button"
+                                                                        class={`oss-status-btn ${done() ? "oss-status-done" : ""}`}
+                                                                        title={done() ? "Marked Done — click to set To be continued" : "To be continued — click to mark Done"}
+                                                                        onClick={(e) => {
+                                                                          e.stopPropagation();
+                                                                          markSessionsDone([item.sessionId], !done());
+                                                                        }}
+                                                                      >
+                                                                        <ui.Icon name={done() ? "circle-check" : "clock"} size="small" />
+                                                                        <span>{done() ? "Done" : "TBC"}</span>
+                                                                      </button>
+                                                                    </div>
                                                                   </div>
                                                                 );
                                                               }}
@@ -1431,13 +2090,149 @@ export default Plugin.define({
                 </div>
               </Show>
 
+              <Show when={viewMode() === "openTabs"}>
+                <div class="oss-meta-bar">
+                  <span>
+                    Select multiple open tabs (checkbox, Shift+click, or Ctrl+click) and <strong>right-click</strong> to bookmark to a tab group.
+                  </span>
+                  <Show when={openTabsList().length > 0}>
+                    <ui.Button
+                      size="small"
+                      variant="ghost"
+                      onClick={() => toggleCheckMany(openTabsList().map((t) => t.session.id))}
+                    >
+                      {openTabsList().every((t) => checkedIds().has(t.session.id))
+                        ? "Unselect all"
+                        : "Select all"}
+                    </ui.Button>
+                  </Show>
+                </div>
+                <Show when={checkedIds().size > 0}>
+                  <div class="oss-bulk-bar">
+                    <span>
+                      <strong>{checkedIds().size}</strong> tab(s) selected
+                    </span>
+                    <ui.Button size="small" variant="contrast" onClick={() => void bookmarkChecked()}>
+                      Bookmark to new group…
+                    </ui.Button>
+                    <ui.Button
+                      size="small"
+                      variant="danger"
+                      onClick={() => {
+                        const set = checkedIds();
+                        for (const t of openTabsList()) {
+                          if (set.has(t.session.id)) ctx.tabs.close(t.tabKey);
+                        }
+                        setCheckedIds(new Set<string>());
+                      }}
+                    >
+                      Close selected tabs
+                    </ui.Button>
+                    <ui.Button
+                      size="small"
+                      variant="ghost"
+                      onClick={() => setCheckedIds(new Set<string>())}
+                    >
+                      Clear
+                    </ui.Button>
+                  </div>
+                </Show>
+                <div class="oss-list">
+                  <Show
+                    when={openTabsList().length > 0}
+                    fallback={<div class="oss-empty">No session tabs currently open.</div>}
+                  >
+                    <For each={openTabsList()}>
+                      {(entry) => {
+                        const status = () => getSessionStatus(entry.session.id);
+                        const done = () => isSessionDone(entry.session.id);
+                        return (
+                          <div
+                            class="oss-row-wrap"
+                            data-checked={checkedIds().has(entry.session.id) ? "true" : "false"}
+                            onContextMenu={(e) => openRowContextMenu(e, entry.session, entry.tabKey)}
+                          >
+                            <div class="oss-check-wrap">
+                              <input
+                                type="checkbox"
+                                class="oss-check"
+                                checked={checkedIds().has(entry.session.id)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleCheck(entry.session.id, e.shiftKey);
+                                }}
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              class="oss-row"
+                              onClick={(e) => {
+                                if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                                  e.preventDefault();
+                                  toggleCheck(entry.session.id, e.shiftKey);
+                                  return;
+                                }
+                                ctx.tabs.focus(entry.tabKey);
+                                dialog.close();
+                              }}
+                            >
+                              <div class="oss-row-top">
+                                <div class="oss-row-title-wrap">
+                                  <Show when={status() === "running"}>
+                                    <span class="oss-active-icon" title="Running right now">
+                                      <span class="oss-dot oss-dot-running" />
+                                      <ui.Icon name="bolt" size="small" />
+                                    </span>
+                                  </Show>
+                                  <Show when={entry.active}>
+                                    <span class="oss-active-icon" title="Current active tab">
+                                      <span class="oss-dot oss-dot-open" />
+                                      <ui.Icon name="status-active" size="small" />
+                                    </span>
+                                  </Show>
+                                  <span class="oss-row-title">{entry.session.title}</span>
+                                </div>
+                              </div>
+                              <div class="oss-row-sub">
+                                <span class="oss-dir">{shortDir(entry.session.directory)}</span>
+                                <Show when={entry.active}>
+                                  <span class="oss-badge oss-badge-open">current tab</span>
+                                </Show>
+                                <Show when={entry.lastModel}>
+                                  <span class="oss-badge oss-badge-model" title={entry.lastModel}>
+                                    {shortModel(entry.lastModel)}
+                                  </span>
+                                </Show>
+                              </div>
+                            </button>
+                            <div class="oss-row-actions">
+                              <button
+                                type="button"
+                                class={`oss-status-btn ${done() ? "oss-status-done" : ""}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  markSessionsDone([entry.session.id], !done());
+                                }}
+                              >
+                                <ui.Icon name={done() ? "circle-check" : "clock"} size="small" />
+                                <span>{done() ? "Done" : "TBC"}</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      }}
+                    </For>
+                  </Show>
+                </div>
+              </Show>
+
               <Show when={viewMode() === "bookmarks"}>
                 <div class="oss-list">
                   <Show
                     when={bookmarkGroups().length > 0}
                     fallback={
                       <div class="oss-empty">
-                        No bookmarked tab groups yet. Click "Bookmark open tabs" above, or select sessions in the Sessions tab and click "Save as tab group".
+                        No bookmarked tab groups yet. Select multiple tabs on the tab bar (Ctrl/Shift+Click) and right-click, or select rows in Sessions / Open tabs.
                       </div>
                     }
                   >
@@ -1488,22 +2283,7 @@ export default Plugin.define({
                               <ui.Button
                                 size="small"
                                 variant="ghost"
-                                onClick={() => {
-                                  const openNow = getCurrentOpenBookmarkedSessions();
-                                  if (openNow.length === 0) return;
-                                  ctx.stores.bookmarks.update((draft) => {
-                                    const g = draft.groups.find((x) => x.id === grp.id);
-                                    if (!g) return;
-                                    const seen = new Set(g.sessions.map((s) => s.id));
-                                    for (const s of openNow) {
-                                      if (!seen.has(s.id)) {
-                                        g.sessions.push(s);
-                                        seen.add(s.id);
-                                      }
-                                    }
-                                    g.updatedAt = Date.now();
-                                  });
-                                }}
+                                onClick={() => addSessionsToGroup(grp.id, getCurrentOpenBookmarkedSessions())}
                               >
                                 + Add open tabs
                               </ui.Button>
@@ -1589,6 +2369,9 @@ export default Plugin.define({
                   </Show>
                 </div>
               </Show>
+              <Show when={ctxMenu()} keyed>
+                {(m) => renderFloatingMenu(m)}
+              </Show>
             </div>
           </ui.Dialog>
         );
@@ -1597,13 +2380,23 @@ export default Plugin.define({
       activeDialog = handle;
     };
 
+    // Mount the floating context menu into the window shell so it works on the native tab bar when no dialog is open.
+    ctx.add(Slot, {
+      at: "window.bottom",
+      render: () => (
+        <Show when={!ctx.dialogs.active() ? ctxMenu() : null} keyed>
+          {(m) => renderFloatingMenu(m)}
+        </Show>
+      ),
+    });
+
     ctx.add(
       Command,
       (): Command => ({
         id: "search",
         title: "Search all sessions & prompts",
         description: "Full-text search across all past sessions, user prompts, and bookmarked tab groups",
-        keywords: "history past sessions prompts search fts",
+        keywords: "history past sessions prompts search fts unfinished",
         section: "navigation",
         bind: "mod+shift+k",
         slash: { name: "history" },
@@ -1660,9 +2453,9 @@ export default Plugin.define({
       (): TitlebarItem => ({
         id: "search",
         icon: "magnifying-glass",
-        label: "All sessions",
+        label: barSelectedKeys().size > 0 ? `All sessions (${barSelectedKeys().size} tabs)` : "All sessions",
         title: "Search all past sessions, prompts & bookmarked tab groups",
-        run: () => openSearchDialog("sessions"),
+        run: () => openSearchDialog(barSelectedKeys().size > 0 ? "openTabs" : "sessions"),
       }),
     );
   },

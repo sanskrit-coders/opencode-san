@@ -51,8 +51,36 @@ pub struct SearchSessionsInput {
     pub include_archived: bool,
     #[serde(default)]
     pub include_ephemeral: bool,
+    pub only_session_ids: Option<Vec<String>>,
+    pub exclude_session_ids: Option<Vec<String>>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidatesInput {
+    pub exclude_session_ids: Option<Vec<String>>,
+    pub directory: Option<String>,
+    #[serde(default)]
+    pub include_archived: bool,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateSessionSummary {
+    pub session_id: String,
+    pub title: String,
+    pub directory: String,
+    pub time_updated: i64,
+    pub idle_outcome: String,
+    pub last_model: String,
+    pub last_user_prompt: String,
+    pub user_after_assistant: bool,
+    pub assistant_finish: String,
+    pub assistant_error: String,
+    pub last_assistant_text: String,
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
@@ -713,10 +741,40 @@ impl SessionSearchIndex {
             where_parts.push("s.directory = ?");
             filter_args.push(directory.to_string());
         }
-        let where_sql = if where_parts.is_empty() {
+        let mut id_clauses: Vec<String> = Vec::new();
+        if let Some(only) = &input.only_session_ids {
+            if only.is_empty() {
+                return Ok(SearchSessionsOutput {
+                    total: 0,
+                    indexed_sessions: counts.indexed_sessions,
+                    indexed_prompts: counts.indexed_prompts,
+                    items: Vec::new(),
+                });
+            }
+            let ph = vec!["?"; only.len()].join(",");
+            id_clauses.push(format!("s.id IN ({ph})"));
+            for id in only {
+                filter_args.push(id.clone());
+            }
+        }
+        if let Some(excl) = &input.exclude_session_ids {
+            if !excl.is_empty() {
+                let ph = vec!["?"; excl.len()].join(",");
+                id_clauses.push(format!("s.id NOT IN ({ph})"));
+                for id in excl {
+                    filter_args.push(id.clone());
+                }
+            }
+        }
+        let owned_where_parts: Vec<String> = where_parts
+            .iter()
+            .map(|s| (*s).to_string())
+            .chain(id_clauses.into_iter())
+            .collect();
+        let where_sql = if owned_where_parts.is_empty() {
             String::new()
         } else {
-            format!("WHERE {}", where_parts.join(" AND "))
+            format!("WHERE {}", owned_where_parts.join(" AND "))
         };
 
         if query.is_empty() {
@@ -884,10 +942,10 @@ impl SessionSearchIndex {
         }
 
         let placeholders = vec!["?"; all_ids.len()].join(",");
-        let extra_filters = if where_parts.is_empty() {
+        let extra_filters = if owned_where_parts.is_empty() {
             String::new()
         } else {
-            format!("AND {}", where_parts.join(" AND "))
+            format!("AND {}", owned_where_parts.join(" AND "))
         };
         let matched_sql = format!(
             "SELECT s.id, s.title, s.directory, s.time_created, s.time_updated, s.time_archived, s.idle_outcome, s.last_model, s.prompt_count, s.latest_prompt
@@ -996,6 +1054,98 @@ impl SessionSearchIndex {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+
+    pub fn candidates(
+        &mut self,
+        input: &CandidatesInput,
+    ) -> rusqlite::Result<Vec<CandidateSessionSummary>> {
+        let search_out = self.search(&SearchSessionsInput {
+            query: String::new(),
+            directory: input.directory.clone(),
+            include_archived: input.include_archived,
+            include_ephemeral: false,
+            only_session_ids: None,
+            exclude_session_ids: input.exclude_session_ids.clone(),
+            limit: Some(input.limit.unwrap_or(100).clamp(1, 300)),
+            offset: Some(0),
+        })?;
+
+        if search_out.items.is_empty() || !Path::new(&self.paths.source_db_path).exists() {
+            return Ok(Vec::new());
+        }
+
+        let src = Connection::open_with_flags(
+            &self.paths.source_db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        src.busy_timeout(Duration::from_millis(3000))?;
+
+        let mut last_user_stmt = src.prepare(
+            "SELECT seq, COALESCE(json_extract(data, '$.text'), '')
+             FROM session_message
+             WHERE session_id = ? AND type = 'user'
+             ORDER BY seq DESC
+             LIMIT 1",
+        )?;
+        let mut last_asst_stmt = src.prepare(
+            "SELECT id, seq, COALESCE(json_extract(data, '$.finish'), ''),
+                    COALESCE(json_extract(data, '$.error.message'), json_extract(data, '$.error.type'), '')
+             FROM session_message
+             WHERE session_id = ? AND type = 'assistant'
+             ORDER BY seq DESC
+             LIMIT 1",
+        )?;
+        let mut asst_part_stmt = src.prepare(
+            "SELECT COALESCE(json_extract(data, '$.text'), '')
+             FROM session_part
+             WHERE session_id = ? AND message_id = ? AND type = 'text'
+             ORDER BY ordinal DESC
+             LIMIT 1",
+        )?;
+
+        let mut out = Vec::with_capacity(search_out.items.len());
+        for item in search_out.items {
+            let (user_seq, user_text) = last_user_stmt
+                .query_row([&item.session_id], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })
+                .unwrap_or((-1, String::new()));
+
+            let (asst_id, asst_seq, asst_finish, asst_error) = last_asst_stmt
+                .query_row([&item.session_id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })
+                .unwrap_or((String::new(), -1, String::new(), String::new()));
+
+            let asst_text = if asst_id.is_empty() {
+                String::new()
+            } else {
+                asst_part_stmt
+                    .query_row(params![item.session_id, asst_id], |r| r.get::<_, String>(0))
+                    .unwrap_or_default()
+            };
+
+            out.push(CandidateSessionSummary {
+                session_id: item.session_id,
+                title: item.title,
+                directory: item.directory,
+                time_updated: item.time_updated,
+                idle_outcome: item.outcome,
+                last_model: item.last_model,
+                last_user_prompt: make_snippet(&user_text, "", 240),
+                user_after_assistant: user_seq > asst_seq,
+                assistant_finish: asst_finish,
+                assistant_error: make_snippet(&asst_error, "", 160),
+                last_assistant_text: make_snippet(&asst_text, "", 320),
+            });
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -1046,6 +1196,16 @@ mod tests {
                   time_created INTEGER NOT NULL,
                   time_updated INTEGER NOT NULL,
                   data TEXT NOT NULL
+                );
+                CREATE TABLE session_part (
+                  message_id TEXT NOT NULL,
+                  session_id TEXT NOT NULL,
+                  ordinal INTEGER NOT NULL,
+                  type TEXT NOT NULL,
+                  time_created INTEGER NOT NULL,
+                  time_updated INTEGER NOT NULL,
+                  data TEXT NOT NULL,
+                  PRIMARY KEY (message_id, ordinal)
                 );
                 ",
             )
@@ -1299,5 +1459,59 @@ mod tests {
         let prompts = idx.get_session_prompts("ses_alpha1").unwrap();
         assert_eq!(prompts.len(), 1);
         assert_eq!(prompts[0].text, "Please proofread mahA-parakAla chapter 3");
+
+        // Test exclude_session_ids / only_session_ids
+        let filtered_out = idx
+            .search(&SearchSessionsInput {
+                exclude_session_ids: Some(vec!["ses_beta2".to_string()]),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(filtered_out.total, 2);
+        assert!(!filtered_out.items.iter().any(|i| i.session_id == "ses_beta2"));
+
+        // Test candidates tail extraction
+        {
+            let src = Connection::open(&tmp.paths.source_db_path).unwrap();
+            src.execute(
+                "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    "msg_5",
+                    "ses_gamma5",
+                    "user",
+                    2,
+                    4200,
+                    4200,
+                    r#"{"text":"continue"}"#
+                ],
+            )
+            .unwrap();
+            src.execute(
+                "INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    "msg_3",
+                    "ses_beta2",
+                    0,
+                    "text",
+                    1700,
+                    1700,
+                    r#"{"text":"Here are the EC details."}"#
+                ],
+            )
+            .unwrap();
+        }
+        idx.sync(true).unwrap();
+        let cands = idx
+            .candidates(&CandidatesInput {
+                exclude_session_ids: Some(vec!["ses_alpha1".to_string()]),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(cands.len(), 2);
+        assert_eq!(cands[0].session_id, "ses_gamma5");
+        assert!(cands[0].user_after_assistant);
+        assert_eq!(cands[0].last_user_prompt, "continue");
+        assert_eq!(cands[1].session_id, "ses_beta2");
+        assert_eq!(cands[1].last_assistant_text, "Here are the EC details.");
     }
 }
