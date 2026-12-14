@@ -1198,6 +1198,7 @@ export default Plugin.define({
         const [renameGroupText, setRenameGroupText] = createSignal("");
 
         let rootEl: HTMLDivElement | undefined;
+        let pendingPageJump: "down" | "up" | null = null;
 
         const startInlineBookmark = (
           sessions: readonly BookmarkedSession[],
@@ -1596,11 +1597,69 @@ export default Plugin.define({
           return [];
         });
 
+        const getViewportEdgeId = (edge: "first" | "last"): string | undefined => {
+          if (!listEl) return undefined;
+          const listRect = listEl.getBoundingClientRect();
+          const attr = viewMode() === "bookmarks" ? "data-group-id" : "data-session-id";
+          const rows = Array.from(listEl.querySelectorAll<HTMLElement>(`[${attr}]`));
+          const visible = rows.filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.bottom > listRect.top + 6 && r.top < listRect.bottom - 6;
+          });
+          if (visible.length === 0) return undefined;
+          const fully = visible.filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.top >= listRect.top - 2 && r.bottom <= listRect.bottom + 2;
+          });
+          const pool = fully.length > 0 ? fully : visible;
+          const picked = edge === "first" ? pool[0] : pool[pool.length - 1];
+          return picked?.getAttribute(attr) ?? undefined;
+        };
+
+        const isRowInViewport = (id: string | undefined): boolean => {
+          if (!id || !listEl) return false;
+          const attr = viewMode() === "bookmarks" ? "data-group-id" : "data-session-id";
+          const el = listEl.querySelector<HTMLElement>(`[${attr}="${id}"]`);
+          if (!el) return false;
+          const listRect = listEl.getBoundingClientRect();
+          const r = el.getBoundingClientRect();
+          return r.bottom > listRect.top + 4 && r.top < listRect.bottom - 4;
+        };
+
         const moveSelection = (delta: number) => {
           const ids = activeNavIds();
           if (ids.length === 0) return;
+
+          const activeEl = document.activeElement as HTMLElement | null;
+          if (activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA")) {
+            listEl?.focus({ preventScroll: true });
+          }
+
+          const currentId = viewMode() === "bookmarks" ? selectedGroupId() : selectedSessionId();
+          const jumpEdge =
+            (delta > 0 && pendingPageJump === "down") || (delta > 0 && !isRowInViewport(currentId))
+              ? "first"
+              : (delta < 0 && pendingPageJump === "up") || (delta < 0 && !isRowInViewport(currentId))
+                ? "last"
+                : null;
+          pendingPageJump = null;
+
+          if (jumpEdge) {
+            const edgeId = getViewportEdgeId(jumpEdge);
+            if (edgeId) {
+              if (viewMode() === "bookmarks") {
+                setSelectedGroupId(edgeId);
+                listEl?.querySelector(`[data-group-id="${edgeId}"]`)?.scrollIntoView({ block: "nearest" });
+              } else {
+                setSelectedSessionId(edgeId);
+                listEl?.querySelector(`[data-session-id="${edgeId}"]`)?.scrollIntoView({ block: "nearest" });
+              }
+              return;
+            }
+          }
+
           if (viewMode() === "bookmarks") {
-            const cur = selectedGroupId() ? ids.indexOf(selectedGroupId()!) : -1;
+            const cur = currentId ? ids.indexOf(currentId) : -1;
             const nextIdx =
               cur === -1
                 ? delta > 0
@@ -1612,7 +1671,7 @@ export default Plugin.define({
             listEl?.querySelector(`[data-group-id="${nextId}"]`)?.scrollIntoView({ block: "nearest" });
             return;
           }
-          const cur = selectedSessionId() ? ids.indexOf(selectedSessionId()!) : -1;
+          const cur = currentId ? ids.indexOf(currentId) : -1;
           const nextIdx =
             cur === -1
               ? delta > 0
@@ -1621,11 +1680,6 @@ export default Plugin.define({
               : (cur + delta + ids.length) % ids.length;
           const nextId = ids[nextIdx];
           setSelectedSessionId(nextId);
-          // Move focus out of search input onto list container so Space immediately toggles checkbox.
-          const activeEl = document.activeElement as HTMLElement | null;
-          if (activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA")) {
-            listEl?.focus({ preventScroll: true });
-          }
           listEl?.querySelector(`[data-session-id="${nextId}"]`)?.scrollIntoView({ block: "nearest" });
         };
 
@@ -1701,6 +1755,39 @@ export default Plugin.define({
               e.preventDefault();
               e.stopPropagation();
               toggleCheckMany(ids);
+            }
+            return;
+          }
+
+          if (e.key === "PageDown") {
+            if (listEl) {
+              e.preventDefault();
+              e.stopPropagation();
+              const step = Math.max(100, listEl.clientHeight - 40);
+              listEl.scrollTop = Math.min(
+                listEl.scrollHeight - listEl.clientHeight,
+                listEl.scrollTop + step,
+              );
+              pendingPageJump = "down";
+              const activeEl = document.activeElement as HTMLElement | null;
+              if (activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA")) {
+                listEl.focus({ preventScroll: true });
+              }
+            }
+            return;
+          }
+
+          if (e.key === "PageUp") {
+            if (listEl) {
+              e.preventDefault();
+              e.stopPropagation();
+              const step = Math.max(100, listEl.clientHeight - 40);
+              listEl.scrollTop = Math.max(0, listEl.scrollTop - step);
+              pendingPageJump = "up";
+              const activeEl = document.activeElement as HTMLElement | null;
+              if (activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA")) {
+                listEl.focus({ preventScroll: true });
+              }
             }
             return;
           }
