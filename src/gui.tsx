@@ -435,6 +435,10 @@ const STYLES = `
 .oss-tree-hdr:hover {
   background: color-mix(in oklch, currentColor 6%, transparent);
 }
+.oss-tree-hdr[data-active="true"] {
+  background: color-mix(in oklch, currentColor 11%, transparent);
+  outline: 1px solid color-mix(in oklch, currentColor 24%, transparent);
+}
 .oss-tree-hdr-label {
   font-family: monospace;
   font-size: 12.5px;
@@ -1219,6 +1223,7 @@ export default Plugin.define({
         } | null>(null);
         const [error, setError] = createSignal<string | null>(null);
         const [selectedSessionId, setSelectedSessionId] = createSignal<string | undefined>(undefined);
+        const [focusedNavId, setFocusedNavId] = createSignal<string | undefined>(undefined);
         const [selectedGroupId, setSelectedGroupId] = createSignal<string | undefined>(undefined);
         const [checkedIds, setCheckedIds] = createSignal<Set<string>>(new Set());
         const [lastCheckedId, setLastCheckedId] = createSignal<string | undefined>(undefined);
@@ -1635,18 +1640,107 @@ export default Plugin.define({
           });
         };
 
+        interface TreeNavEntry {
+          readonly navId: string;
+          readonly kind: "node" | "session";
+          readonly nodeKey?: string;
+          readonly sessionId?: string;
+          readonly parentNavId?: string;
+          readonly firstChildNavId?: string;
+          readonly sessionIds: readonly string[];
+        }
+
+        const treeNavEntries = createMemo<TreeNavEntry[]>(() => {
+          const out: TreeNavEntry[] = [];
+          for (const y of tree()) {
+            const yNav = `node:${y.key}`;
+            const ySessions = y.months.flatMap((m) => m.days.flatMap((d) => d.items.map((i) => i.sessionId)));
+            const firstMonthNav = y.months[0] ? `node:${y.months[0].key}` : undefined;
+            out.push({
+              navId: yNav,
+              kind: "node",
+              nodeKey: y.key,
+              parentNavId: undefined,
+              firstChildNavId: firstMonthNav,
+              sessionIds: ySessions,
+            });
+            if (!isNodeOpen(y.key)) continue;
+            for (const m of y.months) {
+              const mNav = `node:${m.key}`;
+              const mSessions = m.days.flatMap((d) => d.items.map((i) => i.sessionId));
+              const firstDayNav = m.days[0] ? `node:${m.days[0].key}` : undefined;
+              out.push({
+                navId: mNav,
+                kind: "node",
+                nodeKey: m.key,
+                parentNavId: yNav,
+                firstChildNavId: firstDayNav,
+                sessionIds: mSessions,
+              });
+              if (!isNodeOpen(m.key)) continue;
+              for (const d of m.days) {
+                const dNav = `node:${d.key}`;
+                const dSessions = d.items.map((i) => i.sessionId);
+                const firstSesNav = d.items[0] ? `ses:${d.items[0].sessionId}` : undefined;
+                out.push({
+                  navId: dNav,
+                  kind: "node",
+                  nodeKey: d.key,
+                  parentNavId: mNav,
+                  firstChildNavId: firstSesNav,
+                  sessionIds: dSessions,
+                });
+                if (!isNodeOpen(d.key)) continue;
+                for (const item of d.items) {
+                  out.push({
+                    navId: `ses:${item.sessionId}`,
+                    kind: "session",
+                    sessionId: item.sessionId,
+                    parentNavId: dNav,
+                    sessionIds: [item.sessionId],
+                  });
+                }
+              }
+            }
+          }
+          return out;
+        });
+
+        const treeNavById = createMemo(() => new Map(treeNavEntries().map((e) => [e.navId, e])));
+
         const activeNavIds = createMemo<string[]>(() => {
-          if (viewMode() === "sessions") return visibleItems().map((i) => i.sessionId);
-          if (viewMode() === "openTabs") return openTabsList().map((t) => t.session.id);
-          if (viewMode() === "bookmarks") return bookmarkGroups().map((g) => g.id);
+          if (viewMode() === "sessions") return treeNavEntries().map((e) => e.navId);
+          if (viewMode() === "openTabs") return openTabsList().map((t) => `ses:${t.session.id}`);
+          if (viewMode() === "bookmarks") return bookmarkGroups().map((g) => `grp:${g.id}`);
           return [];
         });
+
+        const applyNavFocus = (navId: string) => {
+          setFocusedNavId(navId);
+          if (navId.startsWith("ses:")) {
+            setSelectedSessionId(navId.slice(4));
+          } else if (navId.startsWith("grp:")) {
+            setSelectedGroupId(navId.slice(4));
+          }
+          listEl?.querySelector(`[data-nav-id="${navId}"]`)?.scrollIntoView({ block: "nearest" });
+        };
+
+        const getCurrentNavId = (): string | undefined => {
+          const cur = focusedNavId();
+          const ids = activeNavIds();
+          if (cur && ids.includes(cur)) return cur;
+          if (viewMode() === "bookmarks") {
+            const gid = selectedGroupId();
+            return gid && ids.includes(`grp:${gid}`) ? `grp:${gid}` : undefined;
+          }
+          const sid = selectedSessionId();
+          return sid && ids.includes(`ses:${sid}`) ? `ses:${sid}` : undefined;
+        };
 
         const getViewportEdgeId = (edge: "first" | "last"): string | undefined => {
           if (!listEl) return undefined;
           const listRect = listEl.getBoundingClientRect();
-          const attr = viewMode() === "bookmarks" ? "data-group-id" : "data-session-id";
-          const rows = Array.from(listEl.querySelectorAll<HTMLElement>(`[${attr}]`));
+          const rows = Array.from(listEl.querySelectorAll<HTMLElement>("[data-nav-id]"));
           const visible = rows.filter((el) => {
             const r = el.getBoundingClientRect();
             return r.bottom > listRect.top + 6 && r.top < listRect.bottom - 6;
@@ -1658,13 +1752,12 @@ export default Plugin.define({
           });
           const pool = fully.length > 0 ? fully : visible;
           const picked = edge === "first" ? pool[0] : pool[pool.length - 1];
-          return picked?.getAttribute(attr) ?? undefined;
+          return picked?.getAttribute("data-nav-id") ?? undefined;
         };
 
-        const isRowInViewport = (id: string | undefined): boolean => {
-          if (!id || !listEl) return false;
-          const attr = viewMode() === "bookmarks" ? "data-group-id" : "data-session-id";
-          const el = listEl.querySelector<HTMLElement>(`[${attr}="${id}"]`);
+        const isRowInViewport = (navId: string | undefined): boolean => {
+          if (!navId || !listEl) return false;
+          const el = listEl.querySelector<HTMLElement>(`[data-nav-id="${navId}"]`);
           if (!el) return false;
           const listRect = listEl.getBoundingClientRect();
           const r = el.getBoundingClientRect();
@@ -1680,11 +1773,11 @@ export default Plugin.define({
             listEl?.focus({ preventScroll: true });
           }
 
-          const currentId = viewMode() === "bookmarks" ? selectedGroupId() : selectedSessionId();
+          const currentNavId = getCurrentNavId();
           const jumpEdge =
-            (delta > 0 && pendingPageJump === "down") || (delta > 0 && !isRowInViewport(currentId))
+            (delta > 0 && pendingPageJump === "down") || (delta > 0 && !isRowInViewport(currentNavId))
               ? "first"
-              : (delta < 0 && pendingPageJump === "up") || (delta < 0 && !isRowInViewport(currentId))
+              : (delta < 0 && pendingPageJump === "up") || (delta < 0 && !isRowInViewport(currentNavId))
                 ? "last"
                 : null;
           pendingPageJump = null;
@@ -1692,40 +1785,19 @@ export default Plugin.define({
           if (jumpEdge) {
             const edgeId = getViewportEdgeId(jumpEdge);
             if (edgeId) {
-              if (viewMode() === "bookmarks") {
-                setSelectedGroupId(edgeId);
-                listEl?.querySelector(`[data-group-id="${edgeId}"]`)?.scrollIntoView({ block: "nearest" });
-              } else {
-                setSelectedSessionId(edgeId);
-                listEl?.querySelector(`[data-session-id="${edgeId}"]`)?.scrollIntoView({ block: "nearest" });
-              }
+              applyNavFocus(edgeId);
               return;
             }
           }
 
-          if (viewMode() === "bookmarks") {
-            const cur = currentId ? ids.indexOf(currentId) : -1;
-            const nextIdx =
-              cur === -1
-                ? delta > 0
-                  ? 0
-                  : ids.length - 1
-                : (cur + delta + ids.length) % ids.length;
-            const nextId = ids[nextIdx];
-            setSelectedGroupId(nextId);
-            listEl?.querySelector(`[data-group-id="${nextId}"]`)?.scrollIntoView({ block: "nearest" });
-            return;
-          }
-          const cur = currentId ? ids.indexOf(currentId) : -1;
+          const cur = currentNavId ? ids.indexOf(currentNavId) : -1;
           const nextIdx =
             cur === -1
               ? delta > 0
                 ? 0
                 : ids.length - 1
               : (cur + delta + ids.length) % ids.length;
-          const nextId = ids[nextIdx];
-          setSelectedSessionId(nextId);
-          listEl?.querySelector(`[data-session-id="${nextId}"]`)?.scrollIntoView({ block: "nearest" });
+          applyNavFocus(ids[nextIdx]);
         };
 
         const onDialogKeyDown = (e: KeyboardEvent) => {
@@ -1954,11 +2026,50 @@ export default Plugin.define({
           }
 
           if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && !inTextField) {
-            const ids = activeNavIds();
+            const ids =
+              viewMode() === "sessions"
+                ? visibleItems().map((i) => i.sessionId)
+                : viewMode() === "openTabs"
+                  ? openTabsList().map((t) => t.session.id)
+                  : [];
             if (ids.length > 0) {
               e.preventDefault();
               e.stopPropagation();
               toggleCheckMany(ids);
+            }
+            return;
+          }
+
+          if (e.key === "ArrowLeft" && !inTextField && viewMode() === "sessions") {
+            const cur = getCurrentNavId();
+            const entry = cur ? treeNavById().get(cur) : undefined;
+            if (!entry) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (entry.kind === "node" && entry.nodeKey) {
+              if (isNodeOpen(entry.nodeKey)) {
+                setToggles((prev) => ({ ...prev, [entry.nodeKey!]: false }));
+              } else if (entry.parentNavId) {
+                applyNavFocus(entry.parentNavId);
+              }
+            } else if (entry.parentNavId) {
+              applyNavFocus(entry.parentNavId);
+            }
+            return;
+          }
+
+          if (e.key === "ArrowRight" && !inTextField && viewMode() === "sessions") {
+            const cur = getCurrentNavId();
+            const entry = cur ? treeNavById().get(cur) : undefined;
+            if (!entry) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (entry.kind === "node" && entry.nodeKey) {
+              if (!isNodeOpen(entry.nodeKey)) {
+                setToggles((prev) => ({ ...prev, [entry.nodeKey!]: true }));
+              } else if (entry.firstChildNavId) {
+                applyNavFocus(entry.firstChildNavId);
+              }
             }
             return;
           }
@@ -2021,8 +2132,8 @@ export default Plugin.define({
             if (ids.length > 0) {
               e.preventDefault();
               e.stopPropagation();
-              setSelectedSessionId(ids[0]);
-              listEl?.querySelector(`[data-session-id="${ids[0]}"]`)?.scrollIntoView({ block: "nearest" });
+              pendingPageJump = null;
+              applyNavFocus(ids[0]);
             }
             return;
           }
@@ -2032,17 +2143,34 @@ export default Plugin.define({
             if (ids.length > 0) {
               e.preventDefault();
               e.stopPropagation();
-              const last = ids[ids.length - 1];
-              setSelectedSessionId(last);
-              listEl?.querySelector(`[data-session-id="${last}"]`)?.scrollIntoView({ block: "nearest" });
+              pendingPageJump = null;
+              applyNavFocus(ids[ids.length - 1]);
             }
             return;
           }
 
           // Space toggles checkbox when not typing in a text field, OR Ctrl+Space anytime!
           if (e.code === "Space" && (!inTextField || e.ctrlKey || e.metaKey)) {
-            if (viewMode() === "sessions" || viewMode() === "openTabs") {
-              const sid = selectedSessionId() ?? activeNavIds()[0];
+            if (viewMode() === "sessions") {
+              const cur = getCurrentNavId();
+              const entry = cur ? treeNavById().get(cur) : undefined;
+              if (entry?.kind === "node") {
+                e.preventDefault();
+                e.stopPropagation();
+                toggleCheckMany(entry.sessionIds);
+                return;
+              }
+              const sid = entry?.sessionId ?? selectedSessionId() ?? visibleItems()[0]?.sessionId;
+              if (sid) {
+                e.preventDefault();
+                e.stopPropagation();
+                toggleCheck(sid, e.shiftKey);
+              }
+              return;
+            }
+            if (viewMode() === "openTabs") {
+              const cur = getCurrentNavId();
+              const sid = cur?.startsWith("ses:") ? cur.slice(4) : selectedSessionId() ?? openTabsList()[0]?.session.id;
               if (sid) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -2064,10 +2192,18 @@ export default Plugin.define({
               }
               return;
             }
+            if (viewMode() === "sessions") {
+              const cur = getCurrentNavId();
+              const entry = cur ? treeNavById().get(cur) : undefined;
+              if (entry?.kind === "node" && entry.nodeKey && checkedIds().size === 0) {
+                toggleNode(entry.nodeKey);
+                return;
+              }
+            }
             if (checkedIds().size > 0) {
               openChecked();
             } else if (viewMode() === "openTabs") {
-              const sid = selectedSessionId() ?? activeNavIds()[0];
+              const sid = selectedSessionId() ?? openTabsList()[0]?.session.id;
               const tab = openTabsList().find((t) => t.session.id === sid);
               if (tab) {
                 ctx.tabs.focus(tab.tabKey);
@@ -2090,7 +2226,7 @@ export default Plugin.define({
             footer={
               <div style={{ display: "flex", gap: "8px", width: "100%", "justify-content": "space-between", "align-items": "center" }}>
                 <span style={{ "font-size": "12px", opacity: "0.68" }}>
-                  ↑/↓ navigate · Space toggle checkbox · Enter open · Ctrl+F find · Esc clear
+                  ↑/↓ navigate · ←/→ expand/collapse · Space check · Enter open · Ctrl+F find · Esc clear
                 </span>
                 <div style={{ display: "flex", gap: "8px" }}>
                   <Show when={viewMode() === "sessions"}>
@@ -2449,7 +2585,13 @@ export default Plugin.define({
                                   <button
                                     type="button"
                                     class="oss-tree-hdr"
-                                    onClick={() => toggleNode(yNode.key)}
+                                    data-nav-id={`node:${yNode.key}`}
+                                    data-active={focusedNavId() === `node:${yNode.key}` ? "true" : "false"}
+                                    onMouseEnter={() => setFocusedNavId(`node:${yNode.key}`)}
+                                    onClick={() => {
+                                      setFocusedNavId(`node:${yNode.key}`);
+                                      toggleNode(yNode.key);
+                                    }}
                                   >
                                     <ui.Icon name={yOpen() ? "chevron-down" : "chevron-right"} size="small" />
                                     <span class="oss-tree-hdr-label">{yNode.yy}/</span>
@@ -2468,7 +2610,13 @@ export default Plugin.define({
                                               <button
                                                 type="button"
                                                 class="oss-tree-hdr"
-                                                onClick={() => toggleNode(mNode.key)}
+                                                data-nav-id={`node:${mNode.key}`}
+                                                data-active={focusedNavId() === `node:${mNode.key}` ? "true" : "false"}
+                                                onMouseEnter={() => setFocusedNavId(`node:${mNode.key}`)}
+                                                onClick={() => {
+                                                  setFocusedNavId(`node:${mNode.key}`);
+                                                  toggleNode(mNode.key);
+                                                }}
                                               >
                                                 <ui.Icon name={mOpen() ? "chevron-down" : "chevron-right"} size="small" />
                                                 <span class="oss-tree-hdr-label">{mNode.key}/</span>
@@ -2495,7 +2643,13 @@ export default Plugin.define({
                                                           <button
                                                             type="button"
                                                             class="oss-tree-hdr"
-                                                            onClick={() => toggleNode(dNode.key)}
+                                                            data-nav-id={`node:${dNode.key}`}
+                                                            data-active={focusedNavId() === `node:${dNode.key}` ? "true" : "false"}
+                                                            onMouseEnter={() => setFocusedNavId(`node:${dNode.key}`)}
+                                                            onClick={() => {
+                                                              setFocusedNavId(`node:${dNode.key}`);
+                                                              toggleNode(dNode.key);
+                                                            }}
                                                           >
                                                             <ui.Icon name={dOpen() ? "chevron-down" : "chevron-right"} size="small" />
                                                             <span class="oss-tree-hdr-label">{dNode.key}</span>
@@ -2520,10 +2674,19 @@ export default Plugin.define({
                                                                 return (
                                                                   <div
                                                                     class="oss-row-wrap"
+                                                                    data-nav-id={`ses:${item.sessionId}`}
                                                                     data-session-id={item.sessionId}
-                                                                    data-active={selectedItem()?.sessionId === item.sessionId ? "true" : "false"}
+                                                                    data-active={
+                                                                      focusedNavId() === `ses:${item.sessionId}` ||
+                                                                      (!focusedNavId()?.startsWith("node:") && selectedItem()?.sessionId === item.sessionId)
+                                                                        ? "true"
+                                                                        : "false"
+                                                                    }
                                                                     data-checked={checkedIds().has(item.sessionId) ? "true" : "false"}
-                                                                    onMouseEnter={() => setSelectedSessionId(item.sessionId)}
+                                                                    onMouseEnter={() => {
+                                                                      setFocusedNavId(`ses:${item.sessionId}`);
+                                                                      setSelectedSessionId(item.sessionId);
+                                                                    }}
                                                                     onContextMenu={(e) => openRowContextMenu(e, asBookmarked())}
                                                                   >
                                                                     <div class="oss-check-wrap">
@@ -2773,10 +2936,14 @@ export default Plugin.define({
                         return (
                           <div
                             class="oss-row-wrap"
+                            data-nav-id={`ses:${entry.session.id}`}
                             data-session-id={entry.session.id}
                             data-active={selectedSessionId() === entry.session.id ? "true" : "false"}
                             data-checked={checkedIds().has(entry.session.id) ? "true" : "false"}
-                            onMouseEnter={() => setSelectedSessionId(entry.session.id)}
+                            onMouseEnter={() => {
+                              setFocusedNavId(`ses:${entry.session.id}`);
+                              setSelectedSessionId(entry.session.id);
+                            }}
                             onContextMenu={(e) => openRowContextMenu(e, entry.session, entry.tabKey)}
                           >
                             <div class="oss-check-wrap">
@@ -2867,9 +3034,13 @@ export default Plugin.define({
                       {(grp) => (
                         <div
                           class="oss-group-card"
+                          data-nav-id={`grp:${grp.id}`}
                           data-group-id={grp.id}
                           data-active={(selectedGroupId() ?? bookmarkGroups()[0]?.id) === grp.id ? "true" : "false"}
-                          onMouseEnter={() => setSelectedGroupId(grp.id)}
+                          onMouseEnter={() => {
+                            setFocusedNavId(`grp:${grp.id}`);
+                            setSelectedGroupId(grp.id);
+                          }}
                         >
                           <div class="oss-group-hdr">
                             <div class="oss-group-title-row">
