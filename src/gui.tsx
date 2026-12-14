@@ -145,6 +145,21 @@ const STYLES = `
   flex-direction: column;
   gap: 4px;
   padding-right: 4px;
+  outline: none;
+}
+.oss-inline-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklch, #22c55e 40%, transparent);
+  background: color-mix(in oklch, #22c55e 8%, transparent);
+  flex-wrap: wrap;
+}
+.oss-inline-input-wrap {
+  flex: 1 1 220px;
+  min-width: 180px;
 }
 .oss-preview {
   width: 340px;
@@ -820,26 +835,27 @@ export default Plugin.define({
       return out;
     };
 
-    const createBookmarkGroup = async (
-      sessions: readonly BookmarkedSession[],
-      defaultName?: string,
-    ): Promise<boolean> => {
-      if (sessions.length === 0) {
-        ctx.toast.show({ variant: "default", title: "No sessions selected to bookmark" });
-        return false;
+    const suggestGroupName = (sessions: readonly BookmarkedSession[]): string => {
+      if (sessions.length === 0) return "Tab group";
+      const dirs = new Set(sessions.map((s) => s.directory).filter(Boolean));
+      if (dirs.size === 1) {
+        const only = [...dirs][0];
+        const base = only.split("/").filter(Boolean).pop();
+        if (base) return base;
       }
-      const name = await ctx.dialogs.prompt({
-        title: "Bookmark tab group",
-        description: `Save ${sessions.length} session${sessions.length === 1 ? "" : "s"} into a Chrome-style tab group`,
-        placeholder: "e.g. vedAH-svara, rAmAnujIyam-OCR, opencode-san",
-        value: defaultName,
-        submit: "Save group",
-      });
-      if (!name) return false;
+      return sessions[0].title.slice(0, 40) || "Tab group";
+    };
+
+    const saveBookmarkGroupSync = (
+      name: string,
+      sessions: readonly BookmarkedSession[],
+    ): boolean => {
+      const trimmed = name.trim();
+      if (!trimmed || sessions.length === 0) return false;
       const color = GROUP_COLORS[ctx.stores.bookmarks.value.groups.length % GROUP_COLORS.length].id;
       const newGroup: MutableBookmarkGroup = {
         id: `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-        name: name.trim(),
+        name: trimmed,
         color,
         updatedAt: Date.now(),
         sessions: sessions.map((s) => ({ ...s })),
@@ -912,9 +928,12 @@ export default Plugin.define({
               const target = m.sessions;
               const doneCb = m.onDone;
               closeCtxMenu();
-              void createBookmarkGroup(target).then((ok) => {
-                if (ok) doneCb?.();
-              });
+              if (activeDialog && triggerInlineBookmarkFromCmd) {
+                triggerInlineBookmarkFromCmd(target);
+              } else {
+                openSearchDialog("bookmarks", target);
+              }
+              doneCb?.();
             }}
           >
             <span>Bookmark to new tab group…</span>
@@ -1118,12 +1137,13 @@ export default Plugin.define({
       document.removeEventListener("keydown", onDocKeyDown, true);
     });
 
-    // Attach floating menu into window.bottom slot? Wait: position:fixed inside any portal/overlay works;
-    // even better, mount inside `window.bottom` slot or inside dialog!
-    // Mounting inside `window.bottom` ensures the floating context menu works even when the dialog is closed (on native tab bar!).
     let activeDialog: DialogHandle | undefined;
+    let triggerInlineBookmarkFromCmd: ((sessions: readonly BookmarkedSession[]) => void) | undefined;
 
-    const openSearchDialog = (initialView: "sessions" | "openTabs" | "bookmarks" = "sessions") => {
+    const openSearchDialog = (
+      initialView: "sessions" | "openTabs" | "bookmarks" = "sessions",
+      initialBookmarkDraft?: readonly BookmarkedSession[],
+    ) => {
       if (activeDialog) {
         activeDialog.close();
         activeDialog = undefined;
@@ -1157,6 +1177,45 @@ export default Plugin.define({
         const [prompts, setPrompts] = createSignal<readonly SessionPromptEntry[]>([]);
         const [toggles, setToggles] = createSignal<Record<string, boolean>>({});
         const [allMode, setAllMode] = createSignal<"auto" | "expanded" | "collapsed">("auto");
+        const [inlineBookmark, setInlineBookmark] = createSignal<{
+          sessions: readonly BookmarkedSession[];
+          name: string;
+          onSaved?: () => void;
+        } | null>(
+          initialBookmarkDraft && initialBookmarkDraft.length > 0
+            ? {
+                sessions: initialBookmarkDraft,
+                name: suggestGroupName(initialBookmarkDraft),
+              }
+            : null,
+        );
+        const [renamingGroupId, setRenamingGroupId] = createSignal<string | null>(null);
+        const [renameGroupText, setRenameGroupText] = createSignal("");
+
+        let rootEl: HTMLDivElement | undefined;
+
+        const startInlineBookmark = (
+          sessions: readonly BookmarkedSession[],
+          onSaved?: () => void,
+        ) => {
+          if (sessions.length === 0) {
+            ctx.toast.show({ variant: "default", title: "No sessions selected to bookmark" });
+            return;
+          }
+          setInlineBookmark({
+            sessions,
+            name: suggestGroupName(sessions),
+            onSaved,
+          });
+        };
+
+        triggerInlineBookmarkFromCmd = (sessions) => {
+          startInlineBookmark(sessions);
+        };
+        onCleanup(() => {
+          if (activeDialog === handle) activeDialog = undefined;
+          triggerInlineBookmarkFromCmd = undefined;
+        });
 
         const liveState = createMemo(() => {
           const server = ctx.servers.get(getBuiltinServerId());
@@ -1442,11 +1501,10 @@ export default Plugin.define({
           dialog.close();
         };
 
-        const bookmarkChecked = async () => {
+        const bookmarkChecked = () => {
           const list = checkedSessions();
           if (list.length === 0) return;
-          const ok = await createBookmarkGroup(list);
-          if (ok) setCheckedIds(new Set<string>());
+          startInlineBookmark(list, () => setCheckedIds(new Set<string>()));
         };
 
         const handleRefresh = async () => {
@@ -1526,30 +1584,188 @@ export default Plugin.define({
           });
         };
 
-        const handleKeyDown = (e: KeyboardEvent) => {
-          if (viewMode() !== "sessions") return;
-          const list = visibleItems();
-          if (e.key === "ArrowDown") {
+        const activeNavIds = createMemo<string[]>(() => {
+          if (viewMode() === "sessions") return visibleItems().map((i) => i.sessionId);
+          if (viewMode() === "openTabs") return openTabsList().map((t) => t.session.id);
+          return [];
+        });
+
+        const moveSelection = (delta: number) => {
+          const ids = activeNavIds();
+          if (ids.length === 0) return;
+          const cur = selectedSessionId() ? ids.indexOf(selectedSessionId()!) : -1;
+          const nextIdx =
+            cur === -1
+              ? delta > 0
+                ? 0
+                : ids.length - 1
+              : (cur + delta + ids.length) % ids.length;
+          const nextId = ids[nextIdx];
+          setSelectedSessionId(nextId);
+          // Move focus out of search input onto list container so Space immediately toggles checkbox.
+          const activeEl = document.activeElement as HTMLElement | null;
+          if (activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA")) {
+            listEl?.focus({ preventScroll: true });
+          }
+          listEl?.querySelector(`[data-session-id="${nextId}"]`)?.scrollIntoView({ block: "nearest" });
+        };
+
+        const onDialogKeyDown = (e: KeyboardEvent) => {
+          const target = e.target as HTMLElement | null;
+          const isTypingInput =
+            target?.tagName === "INPUT" &&
+            (target as HTMLInputElement).type !== "checkbox" &&
+            (target as HTMLInputElement).type !== "button";
+          const isTextArea = target?.tagName === "TEXTAREA";
+          const inTextField = isTypingInput || isTextArea;
+
+          if (e.key === "Escape") {
+            if (ctxMenu()) {
+              e.preventDefault();
+              e.stopPropagation();
+              closeCtxMenu();
+              return;
+            }
+            if (inlineBookmark()) {
+              e.preventDefault();
+              e.stopPropagation();
+              setInlineBookmark(null);
+              return;
+            }
+            if (renamingGroupId()) {
+              e.preventDefault();
+              e.stopPropagation();
+              setRenamingGroupId(null);
+              return;
+            }
+            if (query().trim().length > 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              setQuery("");
+              return;
+            }
+            return;
+          }
+
+          // Do not steal keys when typing inside inline bookmark/rename box (except Ctrl+Enter handled by input).
+          if (target?.closest?.(".oss-inline-box")) return;
+
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
             e.preventDefault();
-            if (list.length === 0) return;
-            const cur = list.findIndex((i) => i.sessionId === selectedItem()?.sessionId);
-            const next = list[(cur + 1 + list.length) % list.length];
-            setSelectedSessionId(next.sessionId);
-            listEl?.querySelector(`[data-session-id="${next.sessionId}"]`)?.scrollIntoView({ block: "nearest" });
-          } else if (e.key === "ArrowUp") {
+            e.stopPropagation();
+            const searchInput = rootEl?.querySelector<HTMLInputElement>('.oss-search-wrap input');
+            searchInput?.focus();
+            searchInput?.select();
+            return;
+          }
+
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r") {
             e.preventDefault();
-            if (list.length === 0) return;
-            const cur = list.findIndex((i) => i.sessionId === selectedItem()?.sessionId);
-            const prevIdx = cur <= 0 ? list.length - 1 : cur - 1;
-            const prev = list[prevIdx];
-            setSelectedSessionId(prev.sessionId);
-            listEl?.querySelector(`[data-session-id="${prev.sessionId}"]`)?.scrollIntoView({ block: "nearest" });
-          } else if (e.key === "Enter" && !e.isComposing) {
+            e.stopPropagation();
+            void handleRefresh();
+            return;
+          }
+
+          if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "w") {
             e.preventDefault();
-            if (checkedIds().size > 0) openChecked();
-            else openSelected();
+            e.stopPropagation();
+            setCheckedIds(new Set<string>());
+            setViewMode((v) =>
+              v === "sessions" ? "openTabs" : v === "openTabs" ? "bookmarks" : "sessions",
+            );
+            return;
+          }
+
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && !inTextField) {
+            const ids = activeNavIds();
+            if (ids.length > 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              toggleCheckMany(ids);
+            }
+            return;
+          }
+
+          if (
+            e.key === "ArrowDown" ||
+            ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "n")
+          ) {
+            if (viewMode() === "sessions" || viewMode() === "openTabs") {
+              e.preventDefault();
+              e.stopPropagation();
+              moveSelection(1);
+            }
+            return;
+          }
+
+          if (
+            e.key === "ArrowUp" ||
+            ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "p")
+          ) {
+            if (viewMode() === "sessions" || viewMode() === "openTabs") {
+              e.preventDefault();
+              e.stopPropagation();
+              moveSelection(-1);
+            }
+            return;
+          }
+
+          if (e.key === "Home" && !inTextField) {
+            const ids = activeNavIds();
+            if (ids.length > 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              setSelectedSessionId(ids[0]);
+              listEl?.querySelector(`[data-session-id="${ids[0]}"]`)?.scrollIntoView({ block: "nearest" });
+            }
+            return;
+          }
+
+          if (e.key === "End" && !inTextField) {
+            const ids = activeNavIds();
+            if (ids.length > 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              const last = ids[ids.length - 1];
+              setSelectedSessionId(last);
+              listEl?.querySelector(`[data-session-id="${last}"]`)?.scrollIntoView({ block: "nearest" });
+            }
+            return;
+          }
+
+          // Space toggles checkbox when not typing in a text field, OR Ctrl+Space anytime!
+          if (e.code === "Space" && (!inTextField || e.ctrlKey || e.metaKey)) {
+            if (viewMode() === "sessions" || viewMode() === "openTabs") {
+              const sid = selectedSessionId() ?? activeNavIds()[0];
+              if (sid) {
+                e.preventDefault();
+                e.stopPropagation();
+                toggleCheck(sid, e.shiftKey);
+              }
+            }
+            return;
+          }
+
+          if (e.key === "Enter" && !e.isComposing && (viewMode() === "sessions" || viewMode() === "openTabs")) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (checkedIds().size > 0) {
+              openChecked();
+            } else if (viewMode() === "openTabs") {
+              const sid = selectedSessionId() ?? activeNavIds()[0];
+              const tab = openTabsList().find((t) => t.session.id === sid);
+              if (tab) {
+                ctx.tabs.focus(tab.tabKey);
+                dialog.close();
+              }
+            } else {
+              openSelected();
+            }
           }
         };
+
+        document.addEventListener("keydown", onDialogKeyDown, true);
+        onCleanup(() => document.removeEventListener("keydown", onDialogKeyDown, true));
 
         return (
           <ui.Dialog
@@ -1559,7 +1775,7 @@ export default Plugin.define({
             footer={
               <div style={{ display: "flex", gap: "8px", width: "100%", "justify-content": "space-between", "align-items": "center" }}>
                 <span style={{ "font-size": "12px", opacity: "0.68" }}>
-                  Shift/Ctrl+click multi-select · Right-click to bookmark group · Enter open
+                  ↑/↓ navigate · Space toggle checkbox · Enter open · Ctrl+F find · Esc clear
                 </span>
                 <div style={{ display: "flex", gap: "8px" }}>
                   <Show when={viewMode() === "sessions"}>
@@ -1592,7 +1808,7 @@ export default Plugin.define({
               </div>
             }
           >
-            <div class="oss-root" onKeyDown={handleKeyDown}>
+            <div class="oss-root" ref={rootEl}>
               <div class="oss-nav-tabs">
                 <div class="oss-nav-pills">
                   <ui.Button
@@ -1631,11 +1847,58 @@ export default Plugin.define({
                   size="small"
                   variant="neutral"
                   icon="plus"
-                  onClick={() => void createBookmarkGroup(getCurrentOpenBookmarkedSessions())}
+                  onClick={() => startInlineBookmark(getCurrentOpenBookmarkedSessions())}
                 >
                   Bookmark all open ({getCurrentOpenBookmarkedSessions().length})
                 </ui.Button>
               </div>
+
+              <Show when={inlineBookmark()} keyed>
+                {(draft) => (
+                  <div class="oss-inline-box">
+                    <span style={{ "font-size": "12.5px", "font-weight": "600" }}>
+                      Save {draft.sessions.length} session(s) as group:
+                    </span>
+                    <div class="oss-inline-input-wrap">
+                      <ui.TextInput
+                        label="Tab group name"
+                        placeholder="Group name (e.g. vedAH-svara)"
+                        value={draft.name}
+                        onInput={(v) =>
+                          setInlineBookmark((prev) => (prev ? { ...prev, name: v } : null))
+                        }
+                        onSubmit={(v) => {
+                          if (saveBookmarkGroupSync(v, draft.sessions)) {
+                            draft.onSaved?.();
+                            setInlineBookmark(null);
+                          }
+                        }}
+                        autofocus
+                      />
+                    </div>
+                    <ui.Button
+                      size="small"
+                      variant="contrast"
+                      disabled={!draft.name.trim()}
+                      onClick={() => {
+                        if (saveBookmarkGroupSync(draft.name, draft.sessions)) {
+                          draft.onSaved?.();
+                          setInlineBookmark(null);
+                        }
+                      }}
+                    >
+                      Save group
+                    </ui.Button>
+                    <ui.Button
+                      size="small"
+                      variant="ghost"
+                      onClick={() => setInlineBookmark(null)}
+                    >
+                      Cancel
+                    </ui.Button>
+                  </div>
+                )}
+              </Show>
 
               <Show when={viewMode() === "sessions"}>
                 <div class="oss-toolbar">
@@ -1740,7 +2003,7 @@ export default Plugin.define({
                     <ui.Button size="small" variant="contrast" onClick={openChecked}>
                       Open {checkedIds().size} selected
                     </ui.Button>
-                    <ui.Button size="small" variant="neutral" onClick={() => void bookmarkChecked()}>
+                    <ui.Button size="small" variant="neutral" onClick={bookmarkChecked}>
                       Bookmark as group
                     </ui.Button>
                     <ui.Button
@@ -1808,7 +2071,7 @@ export default Plugin.define({
                 </Show>
 
                 <div class="oss-body">
-                  <div class="oss-list" ref={listEl}>
+                  <div class="oss-list" ref={listEl} tabIndex={-1}>
                     <Show
                       when={!loading() || items().length > 0}
                       fallback={
@@ -2112,7 +2375,7 @@ export default Plugin.define({
                     <span>
                       <strong>{checkedIds().size}</strong> tab(s) selected
                     </span>
-                    <ui.Button size="small" variant="contrast" onClick={() => void bookmarkChecked()}>
+                    <ui.Button size="small" variant="contrast" onClick={bookmarkChecked}>
                       Bookmark to new group…
                     </ui.Button>
                     <ui.Button
@@ -2137,7 +2400,7 @@ export default Plugin.define({
                     </ui.Button>
                   </div>
                 </Show>
-                <div class="oss-list">
+                <div class="oss-list" ref={listEl} tabIndex={-1}>
                   <Show
                     when={openTabsList().length > 0}
                     fallback={<div class="oss-empty">No session tabs currently open.</div>}
@@ -2149,7 +2412,10 @@ export default Plugin.define({
                         return (
                           <div
                             class="oss-row-wrap"
+                            data-session-id={entry.session.id}
+                            data-active={selectedSessionId() === entry.session.id ? "true" : "false"}
                             data-checked={checkedIds().has(entry.session.id) ? "true" : "false"}
+                            onMouseEnter={() => setSelectedSessionId(entry.session.id)}
                             onContextMenu={(e) => openRowContextMenu(e, entry.session, entry.tabKey)}
                           >
                             <div class="oss-check-wrap">
@@ -2290,20 +2556,9 @@ export default Plugin.define({
                               <ui.Button
                                 size="small"
                                 variant="ghost"
-                                onClick={async () => {
-                                  const nextName = await ctx.dialogs.prompt({
-                                    title: "Rename tab group",
-                                    value: grp.name,
-                                    submit: "Rename",
-                                  });
-                                  if (!nextName) return;
-                                  ctx.stores.bookmarks.update((draft) => {
-                                    const g = draft.groups.find((x) => x.id === grp.id);
-                                    if (g) {
-                                      g.name = nextName.trim();
-                                      g.updatedAt = Date.now();
-                                    }
-                                  });
+                                onClick={() => {
+                                  setRenamingGroupId(grp.id);
+                                  setRenameGroupText(grp.name);
                                 }}
                               >
                                 Rename
@@ -2321,6 +2576,57 @@ export default Plugin.define({
                               </ui.Button>
                             </div>
                           </div>
+
+                          <Show when={renamingGroupId() === grp.id}>
+                            <div class="oss-inline-box">
+                              <div class="oss-inline-input-wrap">
+                                <ui.TextInput
+                                  label="New group name"
+                                  value={renameGroupText()}
+                                  onInput={setRenameGroupText}
+                                  onSubmit={(v) => {
+                                    const trimmed = v.trim();
+                                    if (!trimmed) return;
+                                    ctx.stores.bookmarks.update((draft) => {
+                                      const g = draft.groups.find((x) => x.id === grp.id);
+                                      if (g) {
+                                        g.name = trimmed;
+                                        g.updatedAt = Date.now();
+                                      }
+                                    });
+                                    setRenamingGroupId(null);
+                                  }}
+                                  autofocus
+                                />
+                              </div>
+                              <ui.Button
+                                size="small"
+                                variant="contrast"
+                                disabled={!renameGroupText().trim()}
+                                onClick={() => {
+                                  const trimmed = renameGroupText().trim();
+                                  if (!trimmed) return;
+                                  ctx.stores.bookmarks.update((draft) => {
+                                    const g = draft.groups.find((x) => x.id === grp.id);
+                                    if (g) {
+                                      g.name = trimmed;
+                                      g.updatedAt = Date.now();
+                                    }
+                                  });
+                                  setRenamingGroupId(null);
+                                }}
+                              >
+                                Save
+                              </ui.Button>
+                              <ui.Button
+                                size="small"
+                                variant="ghost"
+                                onClick={() => setRenamingGroupId(null)}
+                              >
+                                Cancel
+                              </ui.Button>
+                            </div>
+                          </Show>
 
                           <div
                             class="oss-group-items"
@@ -2413,7 +2719,7 @@ export default Plugin.define({
         description: "Save all currently open session tabs into a named Chrome-style tab group",
         keywords: "bookmark tab group save open sessions",
         section: "navigation",
-        run: () => void createBookmarkGroup(getCurrentOpenBookmarkedSessions()),
+        run: () => openSearchDialog("bookmarks", getCurrentOpenBookmarkedSessions()),
       }),
     );
 
