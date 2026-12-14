@@ -7,6 +7,7 @@ import {
   type FindUnfinishedOutput,
   type SearchSessionsOutput,
   type SessionPromptEntry,
+  type SessionPromptsOutput,
   type SessionSearchItem,
 } from "./rpc.js";
 
@@ -17,8 +18,14 @@ const STYLES = `
   border-radius: 6px !important;
   background: color-mix(in oklch, #3b82f6 14%, transparent) !important;
 }
-.oss-explorer-aside {
+.oss-portal-left {
   order: -1;
+  display: flex;
+  flex-shrink: 0;
+  min-height: 0;
+  height: 100%;
+}
+.oss-explorer-aside {
   flex-shrink: 0;
   display: flex;
   flex-direction: row;
@@ -68,8 +75,8 @@ const STYLES = `
   background: color-mix(in oklch, #3b82f6 45%, transparent);
 }
 .oss-explorer-rail {
-  order: -1;
   width: 24px;
+  height: 100%;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -2032,10 +2039,21 @@ export default Plugin.define({
             setAllMode((m) => (m === "expanded" ? "collapsed" : "expanded"));
             return;
           }
-          if (k === "i" && viewMode() === "sessions" && isDialog) {
+          if (k === "i" && viewMode() === "sessions") {
             e.preventDefault();
             e.stopPropagation();
-            setShowPrompts((v) => !v);
+            if (isDialog) {
+              setShowPrompts((v) => !v);
+            } else {
+              const sel = selectedItem();
+              if (sel) {
+                openSessionPromptsDialog({
+                  id: sel.sessionId,
+                  title: sel.title,
+                  directory: sel.directory,
+                });
+              }
+            }
             return;
           }
           if (k === "g" && checkedIds().size > 0) {
@@ -3352,6 +3370,170 @@ export default Plugin.define({
       );
     }
 
+    const openSessionPromptsDialog = (target?: {
+      readonly id: string;
+      readonly title?: string;
+      readonly directory?: string;
+    }) => {
+      const mounted = ctx.sessions.current();
+      const sessionId = target?.id ?? mounted?.id;
+      if (!sessionId) {
+        ctx.toast.show({ variant: "default", title: "No active session to inspect" });
+        return;
+      }
+      const data = ctx.servers.get(getBuiltinServerId())?.data;
+      const info = data?.session.get(sessionId);
+      const title = target?.title ?? info?.title?.trim() ?? sessionId;
+      const directory = target?.directory ?? mounted?.directory ?? info?.location?.directory ?? "";
+
+      const ui = ctx.ui;
+      ctx.dialogs.open((dialog) => {
+        const [loading, setLoading] = createSignal(true);
+        const [error, setError] = createSignal<string | null>(null);
+        const [prompts, setPrompts] = createSignal<readonly SessionPromptEntry[]>([]);
+        const [filter, setFilter] = createSignal("");
+
+        void ctx.client
+          .rpc(SessionSearchRpc)
+          .prompts({ sessionId })
+          .then((res) => {
+            const typed = res as SessionPromptsOutput;
+            setPrompts(typed.prompts);
+          })
+          .catch((err) => {
+            setError(err instanceof Error ? err.message : String(err));
+          })
+          .finally(() => setLoading(false));
+
+        const filtered = createMemo(() => {
+          const q = filter().trim().toLowerCase();
+          const list = prompts();
+          if (!q) return list;
+          return list.filter((p) => p.text.toLowerCase().includes(q));
+        });
+
+        const done = () => isSessionDone(sessionId);
+
+        let inspectRoot: HTMLDivElement | undefined;
+        const onInspectFocusIn = (e: FocusEvent) => {
+          if (!inspectRoot || !inspectRoot.isConnected) return;
+          const dc = inspectRoot.closest('[data-slot="dialog-content"]');
+          if (!dc || !(e.target instanceof Node) || dc.contains(e.target)) return;
+          e.stopImmediatePropagation();
+          queueMicrotask(() => inspectRoot?.focus({ preventScroll: true }));
+        };
+        const onInspectFocusOut = (e: Event) => {
+          if (!inspectRoot || !inspectRoot.isConnected) return;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        };
+        document.addEventListener("focusin", onInspectFocusIn, true);
+        document.addEventListener("interactOutside.focusOutside", onInspectFocusOut, true);
+        onCleanup(() => {
+          document.removeEventListener("focusin", onInspectFocusIn, true);
+          document.removeEventListener("interactOutside.focusOutside", onInspectFocusOut, true);
+        });
+
+        return (
+          <ui.Dialog
+            title={`Prompts: ${title}`}
+            description={directory ? `${shortDir(directory)} · ${sessionId}` : sessionId}
+            size="large"
+            footer={
+              <div style={{ display: "flex", gap: "8px", width: "100%", "justify-content": "space-between", "align-items": "center" }}>
+                <div style={{ display: "flex", gap: "6px" }}>
+                  <ui.Button
+                    size="small"
+                    variant={done() ? "contrast" : "neutral"}
+                    icon={done() ? "circle-check" : "clock"}
+                    onClick={() => markSessionsDone([sessionId], !done())}
+                  >
+                    {done() ? "Marked Done" : "To be continued"}
+                  </ui.Button>
+                  <ui.Button
+                    size="small"
+                    variant="ghost"
+                    icon="copy"
+                    disabled={prompts().length === 0}
+                    onClick={() => {
+                      const all = prompts()
+                        .map((p, i) => `[#${i + 1} ${formatDate(p.timeCreated)}]\n${p.text}`)
+                        .join("\n\n---\n\n");
+                      void ctx.system.copy(all);
+                      ctx.toast.show({ variant: "success", title: "Copied all prompts" });
+                    }}
+                  >
+                    Copy all ({prompts().length})
+                  </ui.Button>
+                </div>
+                <ui.Button variant="neutral" icon="close" onClick={dialog.close}>
+                  Close
+                  <span class="oss-kbd">Esc</span>
+                </ui.Button>
+              </div>
+            }
+          >
+            <div class="oss-root" ref={inspectRoot} tabIndex={-1}>
+              <div class="oss-toolbar">
+                <div class="oss-search-wrap">
+                  <ui.TextInput
+                    label="Filter prompts"
+                    placeholder="Filter user prompts in this session…"
+                    type="search"
+                    value={filter()}
+                    onInput={setFilter}
+                    autofocus
+                  />
+                </div>
+                <span style={{ "font-size": "12px", opacity: "0.7" }}>
+                  {filtered().length} / {prompts().length} prompts
+                </span>
+              </div>
+              <Show when={error()}>
+                {(msg) => <div class="oss-empty">Failed to load prompts: {msg()}</div>}
+              </Show>
+              <div class="oss-preview-list">
+                <Show
+                  when={!loading()}
+                  fallback={
+                    <div class="oss-empty">
+                      <ui.Loader size="normal" />
+                    </div>
+                  }
+                >
+                  <Show
+                    when={filtered().length > 0}
+                    fallback={<div class="oss-empty">No matching prompts in this session.</div>}
+                  >
+                    <For each={filtered()}>
+                      {(p, idx) => (
+                        <div class="oss-prompt-card">
+                          <div class="oss-prompt-time" style={{ display: "flex", "justify-content": "space-between", "align-items": "center" }}>
+                            <span>#{idx() + 1} · {formatDate(p.timeCreated)}</span>
+                            <ui.IconButton
+                              icon="copy"
+                              label="Copy prompt"
+                              size="small"
+                              variant="ghost"
+                              onClick={() => {
+                                void ctx.system.copy(p.text);
+                                ctx.toast.show({ variant: "success", title: "Copied prompt" });
+                              }}
+                            />
+                          </div>
+                          <div>{p.text}</div>
+                        </div>
+                      )}
+                    </For>
+                  </Show>
+                </Show>
+              </div>
+            </div>
+          </ui.Dialog>
+        );
+      });
+    };
+
     const openSearchDialog = (
       initialView: "sessions" | "openTabs" | "bookmarks" = "sessions",
       initialBookmarkDraft?: readonly BookmarkedSession[],
@@ -3444,10 +3626,19 @@ export default Plugin.define({
     // Collapsible Left Explorer Pane mounted into OpenCode's main flex-row container (`main.parentElement`)
     const [mainRowEl, setMainRowEl] = createSignal<HTMLElement | null>(null);
     const findMainRow = () => {
-      const main = document.querySelector("main");
-      const parent = main?.parentElement;
-      if (parent && parent !== mainRowEl()) {
-        setMainRowEl(parent);
+      const mains = document.querySelectorAll("main");
+      for (const main of mains) {
+        const parent = main.parentElement;
+        if (parent && parent.classList.contains("flex-row")) {
+          if (parent !== mainRowEl()) {
+            setMainRowEl(parent);
+          }
+          return;
+        }
+      }
+      const fallback = mains[0]?.parentElement;
+      if (fallback && fallback !== mainRowEl()) {
+        setMainRowEl(fallback);
       }
     };
 
@@ -3489,7 +3680,12 @@ export default Plugin.define({
           </Show>
           <Show when={mainRowEl()} keyed>
             {(mountEl) => (
-              <Portal mount={mountEl}>
+              <Portal
+                mount={mountEl}
+                ref={(el) => {
+                  el.className = "oss-portal-left";
+                }}
+              >
                 <Show
                   when={ctx.stores.explorer.value.open}
                   fallback={
@@ -3550,6 +3746,21 @@ export default Plugin.define({
         </>
       ),
     });
+
+    ctx.add(
+      Command,
+      (): Command => ({
+        id: "inspect-current-session",
+        title: "Inspect prompts of current session",
+        description: "View and search all user prompts sent in the active session",
+        keywords: "prompts inspect current session history",
+        section: "session",
+        bind: "alt+i",
+        editable: true,
+        enabled: !!ctx.sessions.current(),
+        run: () => openSessionPromptsDialog(),
+      }),
+    );
 
     ctx.add(
       Command,
