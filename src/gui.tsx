@@ -285,10 +285,10 @@ const STYLES = `
 }
 .oss-row-wrap {
   display: flex;
-  align-items: flex-start;
-  gap: 5px;
-  padding: 4px 5px;
-  border-radius: 8px;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 4px;
+  border-radius: 6px;
   border: 1px solid transparent;
 }
 .oss-row-wrap:hover {
@@ -303,23 +303,23 @@ const STYLES = `
   background: color-mix(in oklch, #3b82f6 8%, transparent);
 }
 .oss-check-wrap {
-  padding-top: 6px;
-  padding-left: 2px;
+  padding-top: 0;
+  padding-left: 1px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
 }
 .oss-check {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   cursor: pointer;
   accent-color: #3b82f6;
 }
 .oss-row {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 3px 4px;
+  gap: 0;
+  padding: 1px 3px;
   border: none;
   cursor: pointer;
   text-align: left;
@@ -332,16 +332,16 @@ const STYLES = `
   display: flex;
   align-items: center;
   gap: 4px;
-  padding-top: 3px;
+  padding-top: 0;
   flex-shrink: 0;
 }
 .oss-status-btn {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px 6px;
+  gap: 2px;
+  padding: 0 5px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 10px;
   cursor: pointer;
   border: 1px solid color-mix(in oklch, currentColor 20%, transparent);
   background: color-mix(in oklch, currentColor 5%, transparent);
@@ -417,7 +417,8 @@ const STYLES = `
   background: color-mix(in oklch, #f59e0b 12%, transparent);
 }
 .oss-row-title {
-  font-size: 13px;
+  font-size: 12.5px;
+  line-height: 1.3;
   font-weight: 550;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -433,33 +434,60 @@ const STYLES = `
 .oss-row-sub {
   display: flex;
   align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  font-size: 11px;
-  opacity: 0.76;
+  gap: 4px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  font-size: 10.5px;
+  line-height: 1.3;
+  opacity: 0.82;
+  min-width: 0;
+}
+.oss-row-sub > * {
+  flex-shrink: 0;
+}
+.oss-row-sub > .oss-dir {
+  flex-shrink: 1;
+  min-width: 0;
+}
+.oss-gchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 110px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 1.35;
+  border: 1px solid color-mix(in oklch, var(--oss-gcolor, currentColor) 50%, transparent);
+  background: color-mix(in oklch, var(--oss-gcolor, currentColor) 14%, transparent);
+  white-space: nowrap;
+}
+.oss-gchip > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .oss-dir {
   font-family: monospace;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 240px;
+  max-width: 150px;
 }
 .oss-badge {
   display: inline-flex;
   align-items: center;
-  padding: 1px 5px;
+  padding: 0 4px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 9.5px;
   border: 1px solid color-mix(in oklch, currentColor 18%, transparent);
   background: color-mix(in oklch, currentColor 6%, transparent);
 }
 .oss-snippet {
-  font-size: 11.5px;
-  line-height: 1.38;
+  font-size: 11px;
+  line-height: 1.3;
   opacity: 0.85;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
   word-break: break-word;
@@ -483,9 +511,9 @@ const STYLES = `
 .oss-tree-children {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding-left: 11px;
-  margin-left: 6px;
+  gap: 0;
+  padding-left: 9px;
+  margin-left: 5px;
   border-left: 1px solid color-mix(in oklch, currentColor 14%, transparent);
 }
 .oss-tree-hdr-row {
@@ -497,7 +525,7 @@ const STYLES = `
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 6px;
+  padding: 2px 6px;
   border-radius: 6px;
   border: none;
   background: transparent;
@@ -1474,6 +1502,27 @@ export default Plugin.define({
       const items = createMemo(() => result()?.items ?? []);
       const tree = createMemo(() => buildDateTree(items()));
       const bookmarkGroups = createMemo(() => ctx.stores.bookmarks.value.groups);
+      const groupsBySession = createMemo(() => {
+        const map = new Map<string, Array<{ id: string; name: string; color: string }>>();
+        for (const g of bookmarkGroups()) {
+          for (const s of g.sessions) {
+            const list = map.get(s.id) ?? [];
+            list.push({ id: g.id, name: g.name, color: g.color });
+            map.set(s.id, list);
+          }
+        }
+        return map;
+      });
+      const GroupChips = (cp: { readonly sessionId: string }) => (
+        <For each={groupsBySession().get(cp.sessionId) ?? []}>
+          {(g) => (
+            <span class="oss-gchip" style={{ "--oss-gcolor": colorHex(g.color) }} title={`Tab group: ${g.name}`}>
+              <span class="oss-dot" style={{ background: colorHex(g.color) }} />
+              <span>{g.name}</span>
+            </span>
+          )}
+        </For>
+      );
       const filteredBookmarkGroups = createMemo(() =>
         bookmarkGroups().filter((g) =>
           matchesBookmarkFilter(g, bookmarkQuery(), bookmarkMatchSessions()),
@@ -2999,18 +3048,13 @@ export default Plugin.define({
                                                                     <span class="oss-row-date">{formatDate(item.timeUpdated)}</span>
                                                                   </div>
                                                                   <div class="oss-row-sub">
+                                                                    <GroupChips sessionId={item.sessionId} />
                                                                     <span class="oss-dir">{shortDir(item.directory)}</span>
                                                                     <Show when={status() === "running"}>
                                                                       <span class="oss-badge oss-badge-running">running</span>
                                                                     </Show>
                                                                     <Show when={status() === "attention"}>
                                                                       <span class="oss-badge oss-badge-attention">needs input</span>
-                                                                    </Show>
-                                                                    <Show when={status() === "focused"}>
-                                                                      <span class="oss-badge oss-badge-open">current</span>
-                                                                    </Show>
-                                                                    <Show when={status() === "open"}>
-                                                                      <span class="oss-badge oss-badge-open">open</span>
                                                                     </Show>
                                                                     <Show when={llmReason()}>
                                                                       {(reason) => (
@@ -3032,7 +3076,7 @@ export default Plugin.define({
                                                                       <span class="oss-badge">failed</span>
                                                                     </Show>
                                                                   </div>
-                                                                  <Show when={item.snippet}>
+                                                                  <Show when={item.snippet && query().trim().length > 0}>
                                                                     <div class="oss-snippet">{item.snippet}</div>
                                                                   </Show>
                                                                 </button>
@@ -3241,6 +3285,7 @@ export default Plugin.define({
                             </div>
                           </div>
                           <div class="oss-row-sub">
+                            <GroupChips sessionId={entry.session.id} />
                             <span class="oss-dir">{shortDir(entry.session.directory)}</span>
                             <Show when={entry.active}>
                               <span class="oss-badge oss-badge-open">current</span>

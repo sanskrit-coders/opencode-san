@@ -47,4 +47,13 @@ describe("opencode-san left-panel right-click bookmarking", () => {
     expect(guiSrc).toContain("setFocusedNavId(`ses:${sid}`);");
     expect(guiSrc).toContain("row.scrollIntoView({ block: \"nearest\" });");
   });
+
+  test("session explorer rows are compact and show tab-group chips", () => {
+    expect(guiSrc).toContain("const groupsBySession = createMemo(");
+    expect(guiSrc).toContain("<GroupChips sessionId={item.sessionId} />");
+    expect(guiSrc).toContain("<GroupChips sessionId={entry.session.id} />");
+    expect(guiSrc).toContain(".oss-gchip {");
+    expect(guiSrc).toContain("flex-wrap: nowrap;");
+    expect(guiSrc).toContain("<Show when={item.snippet && query().trim().length > 0}>");
+  });
 });
