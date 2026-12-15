@@ -40,4 +40,11 @@ describe("opencode-san left-panel right-click bookmarking", () => {
     expect(guiSrc).toContain('e.ctrlKey && !e.altKey && !e.metaKey && e.key === "Tab"');
     expect(guiSrc).toContain('const order = ["sessions", "openTabs", "bookmarks"] as const;');
   });
+
+  test("left explorer pane reveals and highlights the focused editor session tab", () => {
+    expect(guiSrc).toContain("let revealedFor: string | undefined;");
+    expect(guiSrc).toContain("const sid = liveState().focusedSessionId;");
+    expect(guiSrc).toContain("setFocusedNavId(`ses:${sid}`);");
+    expect(guiSrc).toContain("row.scrollIntoView({ block: \"nearest\" });");
+  });
 });

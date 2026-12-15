@@ -1485,6 +1485,45 @@ export default Plugin.define({
         return (sid ? list.find((g) => g.id === sid) : undefined) ?? list[0];
       };
 
+      // Pane only: when the user switches/focuses a session tab (clicking in the editor, tab bar,
+      // Ctrl+Tab, etc.), highlight and reveal that session in the explorer tree.
+      let revealedFor: string | undefined;
+      createEffect(() => {
+        if (isDialog) return;
+        const sid = liveState().focusedSessionId;
+        if (!sid) {
+          revealedFor = undefined;
+          return;
+        }
+        if (revealedFor === sid) return;
+        const item = items().find((i) => i.sessionId === sid);
+        if (!item) return;
+        revealedFor = sid;
+
+        const d = new Date(item.timeUpdated || item.timeCreated);
+        const yy = String(d.getFullYear()).slice(-2);
+        const mm = pad2(d.getMonth() + 1);
+        const dd = pad2(d.getDate());
+        const keys = [yy, `${yy}/${mm}`, `${yy}/${mm}/${dd}`];
+        setToggles((prev) => {
+          const next = { ...prev };
+          for (const k of keys) next[k] = true;
+          return next;
+        });
+        setSelectedSessionId(sid);
+        setFocusedNavId(`ses:${sid}`);
+
+        const scrollToRow = (attempt: number) => {
+          const row = listEl?.querySelector<HTMLElement>(`[data-nav-id="ses:${sid}"]`);
+          if (row) {
+            row.scrollIntoView({ block: "nearest" });
+          } else if (attempt < 5) {
+            requestAnimationFrame(() => scrollToRow(attempt + 1));
+          }
+        };
+        requestAnimationFrame(() => scrollToRow(0));
+      });
+
       const openTabsList = createMemo(() => {
         const builtin = getBuiltinServerId();
         const data = ctx.servers.get(builtin)?.data;
