@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { app, BrowserWindow, Menu, type Input } from "electron";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Command, Plugin, Slot, Store, Style, TitlebarItem, type DialogHandle } from "@opencode/plugin/gui";
@@ -3874,5 +3875,63 @@ export default Plugin.define({
         run: () => openSearchDialog(barSelectedKeys().size > 0 ? "openTabs" : "sessions"),
       }),
     );
+  },
+  main(ctx) {
+    if (process.platform === "darwin") return;
+
+    const prevMenu = Menu.getApplicationMenu();
+    // On Linux/Windows, OpenCode Desktop never calls Menu.setApplicationMenu(...),
+    // leaving Electron's default application menu active. That default menu binds
+    // Ctrl+W to role:"close" (Close Window), intercepting Ctrl+W before the
+    // renderer's tab.close / file.close / terminal.close / browser.close keybinds run.
+    const menu = Menu.buildFromTemplate([
+      {
+        label: "View",
+        submenu: [
+          { role: "reload", accelerator: "Ctrl+R" },
+          { role: "toggleDevTools", accelerator: "Ctrl+Shift+I" },
+          { role: "togglefullscreen", accelerator: "F11" },
+        ],
+      },
+    ]);
+    Menu.setApplicationMenu(menu);
+
+    const attached = new Map<BrowserWindow, () => void>();
+    const attachWindow = (win: BrowserWindow) => {
+      if (win.isDestroyed() || attached.has(win)) return;
+      win.setMenuBarVisibility(false);
+      const onBeforeInput = (_event: unknown, input: Input) => {
+        if (
+          input.control &&
+          !input.meta &&
+          !input.alt &&
+          !input.shift &&
+          input.key.toLowerCase() === "w"
+        ) {
+          win.webContents.setIgnoreMenuShortcuts(true);
+        }
+      };
+      win.webContents.on("before-input-event", onBeforeInput);
+      attached.set(win, () => {
+        if (!win.isDestroyed()) {
+          win.webContents.off("before-input-event", onBeforeInput);
+        }
+      });
+    };
+
+    for (const win of BrowserWindow.getAllWindows()) {
+      attachWindow(win);
+    }
+    const onWindowCreated = (_event: unknown, win: BrowserWindow) => attachWindow(win);
+    app.on("browser-window-created", onWindowCreated);
+
+    ctx.log.write("info", "opencode-san main: disabled Electron default Ctrl+W window-close accelerator");
+
+    ctx.onCleanup(() => {
+      app.off("browser-window-created", onWindowCreated);
+      for (const detach of attached.values()) detach();
+      attached.clear();
+      Menu.setApplicationMenu(prevMenu);
+    });
   },
 });
