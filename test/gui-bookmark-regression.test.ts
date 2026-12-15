@@ -22,4 +22,17 @@ describe("opencode-san left-panel right-click bookmarking", () => {
     expect(guiSrc).toContain("value={inlineBookmarkName()}");
     expect(guiSrc).toContain("onInput={setInlineBookmarkName}");
   });
+
+  test("dialog wrapper avoids double vertical scrollbars by fitting .oss-root inside dialog-body", () => {
+    expect(guiSrc).toContain('[data-slot="dialog-body"] > [data-scrollable]:has(> .oss-root)');
+    expect(guiSrc).not.toContain("height: min(74vh, 700px);");
+  });
+
+  test("bookmarks tab includes filter box matching words in group title by default", () => {
+    expect(guiSrc).toContain("function matchesBookmarkFilter(");
+    expect(guiSrc).toContain("const [bookmarkQuery, setBookmarkQuery] = createSignal(\"\");");
+    expect(guiSrc).toContain("const [bookmarkMatchSessions, setBookmarkMatchSessions] = createSignal(false);");
+    expect(guiSrc).toContain('label="Filter bookmarked tab groups"');
+    expect(guiSrc).toContain("<For each={filteredBookmarkGroups()}>");
+  });
 });

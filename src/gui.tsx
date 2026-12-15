@@ -138,12 +138,19 @@ const STYLES = `
   opacity: 0.6;
   font-weight: 600;
 }
+[data-slot="dialog-body"] > [data-scrollable]:has(> .oss-root) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 .oss-root {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  height: min(74vh, 700px);
-  min-height: 400px;
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
   outline: none;
 }
 .oss-pane-root {
@@ -234,6 +241,7 @@ const STYLES = `
 .oss-list {
   flex: 1 1 0;
   min-width: 0;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -253,6 +261,7 @@ const STYLES = `
 }
 .oss-preview-list {
   flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -838,6 +847,19 @@ function shortModel(model: string): string {
   return slash >= 0 ? model.slice(slash + 1) : model;
 }
 
+function matchesBookmarkFilter(
+  group: { readonly name: string; readonly sessions: readonly { readonly title: string }[] },
+  query: string,
+  includeSessions: boolean,
+): boolean {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const haystack = includeSessions
+    ? `${group.name} ${group.sessions.map((s) => s.title).join(" ")}`.toLowerCase()
+    : group.name.toLowerCase();
+  return words.every((w) => haystack.includes(w));
+}
+
 interface ContextMenuState {
   readonly x: number;
   readonly y: number;
@@ -1333,6 +1355,8 @@ export default Plugin.define({
         props.initialView ?? "sessions",
       );
       const [query, setQuery] = createSignal("");
+      const [bookmarkQuery, setBookmarkQuery] = createSignal("");
+      const [bookmarkMatchSessions, setBookmarkMatchSessions] = createSignal(false);
       const [scopeCurrentDir, setScopeCurrentDir] = createSignal(false);
       const [includeArchived, setIncludeArchived] = createSignal(false);
       const [statusFilter, setStatusFilter] = createSignal<"tbc" | "all" | "done">("tbc");
@@ -1450,6 +1474,16 @@ export default Plugin.define({
       const items = createMemo(() => result()?.items ?? []);
       const tree = createMemo(() => buildDateTree(items()));
       const bookmarkGroups = createMemo(() => ctx.stores.bookmarks.value.groups);
+      const filteredBookmarkGroups = createMemo(() =>
+        bookmarkGroups().filter((g) =>
+          matchesBookmarkFilter(g, bookmarkQuery(), bookmarkMatchSessions()),
+        ),
+      );
+      const getActiveBookmarkGroup = () => {
+        const list = filteredBookmarkGroups();
+        const sid = selectedGroupId();
+        return (sid ? list.find((g) => g.id === sid) : undefined) ?? list[0];
+      };
 
       const openTabsList = createMemo(() => {
         const builtin = getBuiltinServerId();
@@ -1850,7 +1884,7 @@ export default Plugin.define({
       const activeNavIds = createMemo<string[]>(() => {
         if (viewMode() === "sessions") return treeNavEntries().map((e) => e.navId);
         if (viewMode() === "openTabs") return openTabsList().map((t) => `ses:${t.session.id}`);
-        if (viewMode() === "bookmarks") return bookmarkGroups().map((g) => `grp:${g.id}`);
+        if (viewMode() === "bookmarks") return filteredBookmarkGroups().map((g) => `grp:${g.id}`);
         return [];
       });
 
@@ -1965,6 +1999,12 @@ export default Plugin.define({
             e.preventDefault();
             e.stopPropagation();
             setRenamingGroupId(null);
+            return;
+          }
+          if (viewMode() === "bookmarks" && bookmarkQuery().trim().length > 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            setBookmarkQuery("");
             return;
           }
           if (query().trim().length > 0) {
@@ -2111,8 +2151,7 @@ export default Plugin.define({
           }
           if (k === "c") {
             if (viewMode() === "bookmarks") {
-              const gid = selectedGroupId() ?? bookmarkGroups()[0]?.id;
-              const grp = bookmarkGroups().find((g) => g.id === gid);
+              const grp = getActiveBookmarkGroup();
               if (grp) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -2132,8 +2171,7 @@ export default Plugin.define({
             }
           }
           if ((k === "=" || k === "+") && viewMode() === "bookmarks") {
-            const gid = selectedGroupId() ?? bookmarkGroups()[0]?.id;
-            const grp = bookmarkGroups().find((g) => g.id === gid);
+            const grp = getActiveBookmarkGroup();
             if (grp) {
               e.preventDefault();
               e.stopPropagation();
@@ -2150,8 +2188,7 @@ export default Plugin.define({
         }
 
         if (e.key === "F2" && viewMode() === "bookmarks") {
-          const gid = selectedGroupId() ?? bookmarkGroups()[0]?.id;
-          const grp = bookmarkGroups().find((g) => g.id === gid);
+          const grp = getActiveBookmarkGroup();
           if (grp) {
             e.preventDefault();
             e.stopPropagation();
@@ -2162,8 +2199,7 @@ export default Plugin.define({
         }
 
         if (e.key === "Delete" && !inTextField && viewMode() === "bookmarks") {
-          const gid = selectedGroupId() ?? bookmarkGroups()[0]?.id;
-          const grp = bookmarkGroups().find((g) => g.id === gid);
+          const grp = getActiveBookmarkGroup();
           if (grp) {
             e.preventDefault();
             e.stopPropagation();
@@ -2332,8 +2368,7 @@ export default Plugin.define({
           e.preventDefault();
           e.stopPropagation();
           if (viewMode() === "bookmarks") {
-            const gid = selectedGroupId() ?? bookmarkGroups()[0]?.id;
-            const grp = bookmarkGroups().find((g) => g.id === gid);
+            const grp = getActiveBookmarkGroup();
             if (grp) {
               openSessionsList(grp.sessions, e.shiftKey);
               props.onRequestClose?.();
@@ -3181,22 +3216,57 @@ export default Plugin.define({
           </Show>
 
           <Show when={viewMode() === "bookmarks"}>
+            <div class="oss-toolbar">
+              <div class="oss-search-wrap oss-bookmark-search-wrap">
+                <ui.TextInput
+                  label="Filter bookmarked tab groups"
+                  placeholder={isDialog ? "Filter bookmarks by words in title… (Ctrl+F)" : "Filter bookmarks by title…"}
+                  type="search"
+                  value={bookmarkQuery()}
+                  onInput={setBookmarkQuery}
+                  autofocus={isDialog && viewMode() === "bookmarks"}
+                />
+              </div>
+              <div class="oss-controls">
+                <ui.Button
+                  size="small"
+                  variant={bookmarkMatchSessions() ? "contrast" : "neutral"}
+                  icon="magnifying-glass"
+                  onClick={() => setBookmarkMatchSessions((v) => !v)}
+                >
+                  {bookmarkMatchSessions() ? "Title + sessions" : "Title only"}
+                </ui.Button>
+                <Show when={bookmarkQuery().trim().length > 0}>
+                  <ui.Button
+                    size="small"
+                    variant="ghost"
+                    icon="close"
+                    onClick={() => setBookmarkQuery("")}
+                  >
+                    Clear
+                    <span class="oss-kbd">Esc</span>
+                  </ui.Button>
+                </Show>
+              </div>
+            </div>
             <div class="oss-list" ref={listEl} tabIndex={-1}>
               <Show
-                when={bookmarkGroups().length > 0}
+                when={filteredBookmarkGroups().length > 0}
                 fallback={
                   <div class="oss-empty">
-                    No bookmarked tab groups yet. Click "Bookmark" above, or select rows and right-click.
+                    {bookmarkGroups().length === 0
+                      ? 'No bookmarked tab groups yet. Click "Bookmark" above, or select rows and right-click.'
+                      : `No bookmarked tab groups match "${bookmarkQuery().trim()}".`}
                   </div>
                 }
               >
-                <For each={bookmarkGroups()}>
+                <For each={filteredBookmarkGroups()}>
                   {(grp) => (
                     <div
                       class="oss-group-card"
                       data-nav-id={`grp:${grp.id}`}
                       data-group-id={grp.id}
-                      data-active={(selectedGroupId() ?? bookmarkGroups()[0]?.id) === grp.id ? "true" : "false"}
+                      data-active={getActiveBookmarkGroup()?.id === grp.id ? "true" : "false"}
                       onMouseEnter={() => {
                         setFocusedNavId(`grp:${grp.id}`);
                         setSelectedGroupId(grp.id);
