@@ -35,4 +35,9 @@ describe("opencode-san left-panel right-click bookmarking", () => {
     expect(guiSrc).toContain('label="Filter bookmarked tab groups"');
     expect(guiSrc).toContain("<For each={filteredBookmarkGroups()}>");
   });
+
+  test("Ctrl+Tab and Ctrl+Shift+Tab cycle explorer view tabs inside dialog", () => {
+    expect(guiSrc).toContain('e.ctrlKey && !e.altKey && !e.metaKey && e.key === "Tab"');
+    expect(guiSrc).toContain('const order = ["sessions", "openTabs", "bookmarks"] as const;');
+  });
 });

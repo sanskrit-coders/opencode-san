@@ -2027,6 +2027,25 @@ export default Plugin.define({
           return;
         }
 
+        if (e.ctrlKey && !e.altKey && !e.metaKey && e.key === "Tab") {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation?.();
+          const order = ["sessions", "openTabs", "bookmarks"] as const;
+          const idx = order.indexOf(viewMode());
+          const next = order[(idx + (e.shiftKey ? -1 : 1) + order.length) % order.length];
+          setCheckedIds(new Set<string>());
+          setViewMode(next);
+          queueMicrotask(() => {
+            if (!rootEl) return;
+            const active = document.activeElement;
+            if (!active || !rootEl.contains(active)) {
+              (listEl ?? rootEl).focus({ preventScroll: true });
+            }
+          });
+          return;
+        }
+
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r") {
           e.preventDefault();
           e.stopPropagation();
@@ -3669,7 +3688,7 @@ export default Plugin.define({
             footer={
               <div style={{ display: "flex", gap: "8px", width: "100%", "justify-content": "space-between", "align-items": "center" }}>
                 <span style={{ "font-size": "12px", opacity: "0.68" }}>
-                  ↑/↓ navigate · ←/→ expand/collapse · Space check · Enter open · Ctrl+F find · Esc clear
+                  ↑/↓ navigate · Ctrl+Tab tabs · Space check · Enter open · Ctrl+F find · Esc clear
                 </span>
                 <div style={{ display: "flex", gap: "8px" }}>
                   <Show when={footerState()?.viewMode() === "sessions"}>
