@@ -1793,8 +1793,11 @@ export default Plugin.define({
             const typed = res as { prompts: readonly SessionPromptEntry[] };
             setPrompts(typed.prompts);
           })
-          .catch(() => {
-            if (seq === promptSeq) setPrompts([]);
+          .catch((err) => {
+            if (seq === promptSeq) {
+              setPrompts([]);
+              setError(err instanceof Error ? err.message : String(err));
+            }
           })
           .finally(() => {
             if (seq === promptSeq) setPromptsLoading(false);
@@ -1824,6 +1827,7 @@ export default Plugin.define({
 
       const handleRefresh = async () => {
         setRefreshing(true);
+        setError(null);
         try {
           await ctx.client.rpc(SessionSearchRpc).refresh({});
           await runSearch(
@@ -1835,6 +1839,8 @@ export default Plugin.define({
             llmInfo(),
             limit(),
           );
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
         } finally {
           setRefreshing(false);
         }
