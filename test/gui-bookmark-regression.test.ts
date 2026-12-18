@@ -62,4 +62,10 @@ describe("opencode-san left-panel right-click bookmarking", () => {
     expect(guiSrc).toContain("flex-wrap: nowrap;");
     expect(guiSrc).toContain("<Show when={item.snippet && query().trim().length > 0}>");
   });
+
+  test("left explorer header includes force refresh outline button", () => {
+    expect(guiSrc).toContain('label="Force refresh session outline (Ctrl+R)"');
+    expect(guiSrc).toContain("props.registerRefresh?.(handleRefresh);");
+    expect(guiSrc).toContain("onClick={() => void triggerPaneRefresh?.()}");
+  });
 });

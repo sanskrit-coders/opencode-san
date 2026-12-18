@@ -1383,6 +1383,8 @@ export default Plugin.define({
       readonly registerInlineTrigger?: (
         fn: (sessions: readonly BookmarkedSession[], onSaved?: () => void) => void,
       ) => void;
+      readonly registerRefresh?: (fn: () => Promise<void>) => void;
+      readonly onRefreshingChange?: (busy: boolean) => void;
       readonly renderFooterActions?: (state: {
         readonly viewMode: () => "sessions" | "openTabs" | "bookmarks";
         readonly checkedCount: () => number;
@@ -1873,6 +1875,7 @@ export default Plugin.define({
         setError(null);
         try {
           await ctx.client.rpc(SessionSearchRpc).refresh({});
+          revealedFor = undefined;
           await runSearch(
             query(),
             scopeCurrentDir(),
@@ -1888,6 +1891,10 @@ export default Plugin.define({
           setRefreshing(false);
         }
       };
+
+      props.registerRefresh?.(handleRefresh);
+      createEffect(() => props.onRefreshingChange?.(refreshing()));
+      onCleanup(() => props.onRefreshingChange?.(false));
 
       const handleFindUnfinishedLlm = async () => {
         setLlmLoading(true);
@@ -3935,6 +3942,9 @@ export default Plugin.define({
       window.addEventListener("mouseup", onUp, true);
     };
 
+    const [paneRefreshing, setPaneRefreshing] = createSignal(false);
+    let triggerPaneRefresh: (() => Promise<void>) | undefined;
+
     const toggleExplorerPane = () => {
       ctx.stores.explorer.update((draft) => {
         draft.open = !draft.open;
@@ -3980,6 +3990,16 @@ export default Plugin.define({
                           <span>Session Explorer</span>
                         </span>
                         <div style={{ display: "flex", "align-items": "center", gap: "2px" }}>
+                          <ctx.ui.Tooltip value="Force refresh session outline (Ctrl+R)">
+                            <ctx.ui.IconButton
+                              icon="refresh"
+                              label="Force refresh session outline (Ctrl+R)"
+                              size="small"
+                              variant="ghost"
+                              busy={paneRefreshing()}
+                              onClick={() => void triggerPaneRefresh?.()}
+                            />
+                          </ctx.ui.Tooltip>
                           <ctx.ui.IconButton
                             icon="outline-expand"
                             label="Open full dialog (Ctrl+Shift+K)"
@@ -4001,6 +4021,10 @@ export default Plugin.define({
                         registerInlineTrigger={(fn) => {
                           triggerInlineBookmarkInPane = fn;
                         }}
+                        registerRefresh={(fn) => {
+                          triggerPaneRefresh = fn;
+                        }}
+                        onRefreshingChange={setPaneRefreshing}
                       />
                     </div>
                     <div
