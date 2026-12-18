@@ -888,6 +888,12 @@ function matchesBookmarkFilter(
   return words.every((w) => haystack.includes(w));
 }
 
+function sortGroupsReverseChronological<T extends { readonly updatedAt?: number }>(
+  groups: readonly T[],
+): T[] {
+  return [...groups].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+}
+
 interface ContextMenuState {
   readonly x: number;
   readonly y: number;
@@ -1501,7 +1507,30 @@ export default Plugin.define({
 
       const items = createMemo(() => result()?.items ?? []);
       const tree = createMemo(() => buildDateTree(items()));
-      const bookmarkGroups = createMemo(() => ctx.stores.bookmarks.value.groups);
+      const bookmarkGroups = createMemo(() =>
+        sortGroupsReverseChronological(ctx.stores.bookmarks.value.groups),
+      );
+      const itemTimeById = createMemo(() => {
+        const map = new Map<string, number>();
+        for (const item of items()) {
+          map.set(item.sessionId, item.timeUpdated || item.timeCreated || 0);
+        }
+        return map;
+      });
+      const sortSessionsReverseChronological = (sessions: readonly BookmarkedSession[]): BookmarkedSession[] => {
+        const times = itemTimeById();
+        const builtin = getBuiltinServerId();
+        const data = ctx.servers.get(builtin)?.data;
+        const getTs = (s: BookmarkedSession): number => {
+          const info = (ctx.servers.get(s.server)?.data ?? data)?.session.get(s.id);
+          const liveTs = info?.time?.updated ?? info?.time?.created ?? 0;
+          return Math.max(liveTs, times.get(s.id) ?? 0);
+        };
+        return sessions
+          .map((s, idx) => ({ s, idx, ts: getTs(s) }))
+          .sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : b.idx - a.idx))
+          .map((x) => x.s);
+      };
       const groupsBySession = createMemo(() => {
         const map = new Map<string, Array<{ id: string; name: string; color: string }>>();
         for (const g of bookmarkGroups()) {
@@ -2608,9 +2637,7 @@ export default Plugin.define({
                   setViewMode("bookmarks");
                 }}
               >
-                {isDialog
-                  ? `Bookmarked tab groups (${bookmarkGroups().length})`
-                  : `Groups (${bookmarkGroups().length})`}
+                {`Labels (${bookmarkGroups().length})`}
                 <span class="oss-kbd">Alt+3</span>
               </ui.Button>
             </div>
@@ -3328,8 +3355,8 @@ export default Plugin.define({
             <div class="oss-toolbar">
               <div class="oss-search-wrap oss-bookmark-search-wrap">
                 <ui.TextInput
-                  label="Filter bookmarked tab groups"
-                  placeholder={isDialog ? "Filter bookmarks by words in title… (Ctrl+F)" : "Filter bookmarks by title…"}
+                  label="Filter labels"
+                  placeholder={isDialog ? "Filter labels by words in title… (Ctrl+F)" : "Filter labels by title…"}
                   type="search"
                   value={bookmarkQuery()}
                   onInput={setBookmarkQuery}
@@ -3364,8 +3391,8 @@ export default Plugin.define({
                 fallback={
                   <div class="oss-empty">
                     {bookmarkGroups().length === 0
-                      ? 'No bookmarked tab groups yet. Click "Bookmark" above, or select rows and right-click.'
-                      : `No bookmarked tab groups match "${bookmarkQuery().trim()}".`}
+                      ? 'No labels yet. Click "Bookmark" above, or select rows and right-click.'
+                      : `No labels match "${bookmarkQuery().trim()}".`}
                   </div>
                 }
               >
@@ -3529,7 +3556,7 @@ export default Plugin.define({
                         class="oss-group-items"
                         style={{ "border-left-color": colorHex(grp.color) }}
                       >
-                        <For each={grp.sessions}>
+                        <For each={sortSessionsReverseChronological(grp.sessions)}>
                           {(s) => (
                             <div class="oss-group-item">
                               <button

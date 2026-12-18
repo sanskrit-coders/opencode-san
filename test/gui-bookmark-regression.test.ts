@@ -28,12 +28,15 @@ describe("opencode-san left-panel right-click bookmarking", () => {
     expect(guiSrc).not.toContain("height: min(74vh, 700px);");
   });
 
-  test("bookmarks tab includes filter box matching words in group title by default", () => {
+  test("labels tab includes filter box matching words in group title by default and reverse chronological order", () => {
     expect(guiSrc).toContain("function matchesBookmarkFilter(");
+    expect(guiSrc).toContain("function sortGroupsReverseChronological<");
     expect(guiSrc).toContain("const [bookmarkQuery, setBookmarkQuery] = createSignal(\"\");");
     expect(guiSrc).toContain("const [bookmarkMatchSessions, setBookmarkMatchSessions] = createSignal(false);");
-    expect(guiSrc).toContain('label="Filter bookmarked tab groups"');
+    expect(guiSrc).toContain("`Labels (${bookmarkGroups().length})`");
+    expect(guiSrc).toContain('label="Filter labels"');
     expect(guiSrc).toContain("<For each={filteredBookmarkGroups()}>");
+    expect(guiSrc).toContain("<For each={sortSessionsReverseChronological(grp.sessions)}>");
   });
 
   test("Ctrl+Tab and Ctrl+Shift+Tab cycle explorer view tabs inside dialog", () => {
