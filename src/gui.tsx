@@ -865,6 +865,20 @@ function formatDate(ms: number): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
+function formatDateTime(ms: number): string {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const now = new Date();
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 function shortDir(dir: string): string {
   return dir.replace(/^\/home\/[^/]+/, "~");
 }
@@ -1517,17 +1531,17 @@ export default Plugin.define({
         }
         return map;
       });
-      const sortSessionsReverseChronological = (sessions: readonly BookmarkedSession[]): BookmarkedSession[] => {
+      const getSessionTimestamp = (s: BookmarkedSession): number => {
         const times = itemTimeById();
         const builtin = getBuiltinServerId();
         const data = ctx.servers.get(builtin)?.data;
-        const getTs = (s: BookmarkedSession): number => {
-          const info = (ctx.servers.get(s.server)?.data ?? data)?.session.get(s.id);
-          const liveTs = info?.time?.updated ?? info?.time?.created ?? 0;
-          return Math.max(liveTs, times.get(s.id) ?? 0);
-        };
+        const info = (ctx.servers.get(s.server)?.data ?? data)?.session.get(s.id);
+        const liveTs = info?.time?.updated ?? info?.time?.created ?? 0;
+        return Math.max(liveTs, times.get(s.id) ?? 0);
+      };
+      const sortSessionsReverseChronological = (sessions: readonly BookmarkedSession[]): BookmarkedSession[] => {
         return sessions
-          .map((s, idx) => ({ s, idx, ts: getTs(s) }))
+          .map((s, idx) => ({ s, idx, ts: getSessionTimestamp(s) }))
           .sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : b.idx - a.idx))
           .map((x) => x.s);
       };
@@ -3424,6 +3438,11 @@ export default Plugin.define({
                           />
                           <strong style={{ "font-size": "13px" }}>{grp.name}</strong>
                           <span class="oss-badge">{grp.sessions.length}</span>
+                          <Show when={grp.updatedAt}>
+                            <span class="oss-row-date" title={new Date(grp.updatedAt).toLocaleString()}>
+                              {formatDateTime(grp.updatedAt)}
+                            </span>
+                          </Show>
                         </div>
                         <div style={{ display: "flex", gap: "4px", "flex-wrap": "wrap" }}>
                           <ui.Button
@@ -3557,40 +3576,54 @@ export default Plugin.define({
                         style={{ "border-left-color": colorHex(grp.color) }}
                       >
                         <For each={sortSessionsReverseChronological(grp.sessions)}>
-                          {(s) => (
-                            <div class="oss-group-item">
-                              <button
-                                type="button"
-                                class="oss-group-item-btn"
-                                onClick={() => {
-                                  openSessionsList([s], false);
-                                  props.onRequestClose?.();
-                                }}
-                              >
-                                <span style={{ "font-size": "12px", "font-weight": "500", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
-                                  {s.title}
-                                </span>
-                                <span class="oss-dir" style={{ "font-size": "10.5px", opacity: "0.65" }}>
-                                  {shortDir(s.directory)}
-                                </span>
-                              </button>
-                              <ui.IconButton
-                                icon="close-small"
-                                label="Remove from group"
-                                size="small"
-                                variant="ghost"
-                                onClick={() => {
-                                  ctx.stores.bookmarks.update((draft) => {
-                                    const g = draft.groups.find((x) => x.id === grp.id);
-                                    if (g) {
-                                      g.sessions = g.sessions.filter((x) => x.id !== s.id);
-                                      g.updatedAt = Date.now();
-                                    }
-                                  });
-                                }}
-                              />
-                            </div>
-                          )}
+                          {(s) => {
+                            const ts = () => getSessionTimestamp(s);
+                            return (
+                              <div class="oss-group-item">
+                                <button
+                                  type="button"
+                                  class="oss-group-item-btn"
+                                  onClick={() => {
+                                    openSessionsList([s], false);
+                                    props.onRequestClose?.();
+                                  }}
+                                >
+                                  <span style={{ "font-size": "12px", "font-weight": "500", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
+                                    {s.title}
+                                  </span>
+                                  <span class="oss-dir" style={{ "font-size": "10.5px", opacity: "0.65" }}>
+                                    {shortDir(s.directory)}
+                                  </span>
+                                  <Show when={ts()}>
+                                    {(t) => (
+                                      <span
+                                        class="oss-row-date"
+                                        style={{ "margin-left": "auto" }}
+                                        title={new Date(t()).toLocaleString()}
+                                      >
+                                        {formatDateTime(t())}
+                                      </span>
+                                    )}
+                                  </Show>
+                                </button>
+                                <ui.IconButton
+                                  icon="close-small"
+                                  label="Remove from group"
+                                  size="small"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    ctx.stores.bookmarks.update((draft) => {
+                                      const g = draft.groups.find((x) => x.id === grp.id);
+                                      if (g) {
+                                        g.sessions = g.sessions.filter((x) => x.id !== s.id);
+                                        g.updatedAt = Date.now();
+                                      }
+                                    });
+                                  }}
+                                />
+                              </div>
+                            );
+                          }}
                         </For>
                       </div>
                     </div>
