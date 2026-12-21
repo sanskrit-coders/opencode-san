@@ -3,6 +3,7 @@ import { app, BrowserWindow, Menu, type Input } from "electron";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Command, Plugin, Slot, Store, Style, TitlebarItem, type DialogHandle } from "@opencode/plugin/gui";
+import { Changes } from "@opencode/plugin/gui/review";
 import {
   SessionSearchRpc,
   type FindUnfinishedOutput,
@@ -1571,6 +1572,7 @@ export default Plugin.define({
       const [showPrompts, setShowPrompts] = createSignal(false);
       const [promptsLoading, setPromptsLoading] = createSignal(false);
       const [prompts, setPrompts] = createSignal<readonly SessionPromptEntry[]>([]);
+      const [promptsForceSeq, setPromptsForceSeq] = createSignal(0);
       const [toggles, setToggles] = createSignal<Record<string, boolean>>({});
       const [allMode, setAllMode] = createSignal<"auto" | "expanded" | "collapsed">("auto");
       const [inlineBookmark, setInlineBookmark] = createSignal<{
@@ -1963,18 +1965,25 @@ export default Plugin.define({
 
       onCleanup(() => clearTimeout(debounceTimer));
 
+      let forceSyncPromptsBeforeLoad = false;
       createEffect(() => {
         const preview = showPrompts();
         const item = selectedItem();
+        const _force = promptsForceSeq();
+        void _force;
         if (!preview || !item || viewMode() !== "sessions") {
           setPrompts([]);
           return;
         }
+        const doForceSync = forceSyncPromptsBeforeLoad;
+        forceSyncPromptsBeforeLoad = false;
         const seq = ++promptSeq;
         setPromptsLoading(true);
-        void ctx.client
-          .rpc(SessionSearchRpc)
-          .prompts({ sessionId: item.sessionId })
+        void (doForceSync
+          ? ctx.client.rpc(SessionSearchRpc).refresh({})
+          : Promise.resolve(null)
+        )
+          .then(() => ctx.client.rpc(SessionSearchRpc).prompts({ sessionId: item.sessionId }))
           .then((res) => {
             if (seq !== promptSeq) return;
             const typed = res as { prompts: readonly SessionPromptEntry[] };
@@ -1990,6 +1999,11 @@ export default Plugin.define({
             if (seq === promptSeq) setPromptsLoading(false);
           });
       });
+
+      const refreshPromptsPreview = () => {
+        forceSyncPromptsBeforeLoad = true;
+        setPromptsForceSeq((n) => n + 1);
+      };
 
       const openSelected = (item?: SessionSearchItem) => {
         const target = item ?? selectedItem();
@@ -3331,8 +3345,20 @@ export default Plugin.define({
 
               <Show when={isDialog && showPrompts()}>
                 <div class="oss-preview">
-                  <div style={{ "font-size": "12px", "font-weight": "600" }}>
-                    {selectedItem()?.title ?? "Prompts"}
+                  <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", gap: "6px" }}>
+                    <span style={{ "font-size": "12px", "font-weight": "600", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
+                      {selectedItem()?.title ?? "Prompts"}
+                    </span>
+                    <ui.Tooltip value="Refresh prompts preview">
+                      <ui.IconButton
+                        icon="refresh"
+                        label="Refresh prompts preview"
+                        size="small"
+                        variant="ghost"
+                        busy={promptsLoading()}
+                        onClick={refreshPromptsPreview}
+                      />
+                    </ui.Tooltip>
                   </div>
                   <Show
                     when={!promptsLoading()}
@@ -3815,17 +3841,25 @@ export default Plugin.define({
         const [prompts, setPrompts] = createSignal<readonly SessionPromptEntry[]>([]);
         const [filter, setFilter] = createSignal(initialFilter ?? "");
 
-        void ctx.client
-          .rpc(SessionSearchRpc)
-          .prompts({ sessionId })
-          .then((res) => {
-            const typed = res as SessionPromptsOutput;
-            setPrompts(typed.prompts);
-          })
-          .catch((err) => {
+        const loadPrompts = async (forceSync: boolean) => {
+          setLoading(true);
+          setError(null);
+          try {
+            if (forceSync) {
+              await ctx.client.rpc(SessionSearchRpc).refresh({});
+            }
+            const res = (await ctx.client
+              .rpc(SessionSearchRpc)
+              .prompts({ sessionId })) as SessionPromptsOutput;
+            setPrompts(res.prompts);
+          } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
-          })
-          .finally(() => setLoading(false));
+          } finally {
+            setLoading(false);
+          }
+        };
+
+        void loadPrompts(false);
 
         const filtered = createMemo(() => {
           const q = filter().trim().toLowerCase();
@@ -3910,6 +3944,16 @@ export default Plugin.define({
                 <span style={{ "font-size": "12px", opacity: "0.7" }}>
                   {filtered().length} / {prompts().length} prompts
                 </span>
+                <ui.Tooltip value="Refresh prompts">
+                  <ui.IconButton
+                    icon="refresh"
+                    label="Refresh prompts"
+                    size="small"
+                    variant="ghost"
+                    busy={loading()}
+                    onClick={() => void loadPrompts(true)}
+                  />
+                </ui.Tooltip>
               </div>
               <Show when={error()}>
                 {(msg) => <div class="oss-empty">Failed to load prompts: {msg()}</div>}
@@ -4097,6 +4141,73 @@ export default Plugin.define({
         draft.open = !draft.open;
       });
     };
+
+    const changes = ctx.use(Changes);
+    ctx.add(Slot, {
+      at: "session.panel.end",
+      order: 90,
+      render: (input) => {
+        const [syncing, setSyncing] = createSignal(false);
+        let btnWrap: HTMLSpanElement | undefined;
+
+        const handleRefreshPreview = async () => {
+          if (syncing()) return;
+          setSyncing(true);
+          try {
+            const tabsRoot = btnWrap?.closest('[data-component="tabs"]');
+            const activeTrigger = tabsRoot?.querySelector<HTMLElement>(
+              '[data-slot="tabs-trigger"][data-selected]',
+            );
+            const val = activeTrigger?.dataset.value ?? "";
+            if (val.startsWith("browser:")) {
+              ctx.commands.run("browser.reload");
+              return;
+            }
+            if (val === "file:open" || val.startsWith("file:open:")) {
+              await input.screen.file.tree.sync("", { force: true });
+              return;
+            }
+            if (val.startsWith("file:")) {
+              const path = input.screen.file.resolve(val);
+              await input.screen.file.sync(path, { force: true });
+              return;
+            }
+            const liveChanges = changes();
+            const activeChangeFile =
+              liveChanges.status === "active"
+                ? liveChanges.value.active(input.session)
+                : undefined;
+            if (activeChangeFile) {
+              await input.screen.file.sync(activeChangeFile, { force: true });
+            }
+            await input.screen.file.tree.sync("", { force: true });
+          } catch (err) {
+            ctx.toast.show({
+              variant: "error",
+              title: "Refresh failed",
+              description: err instanceof Error ? err.message : String(err),
+            });
+          } finally {
+            setSyncing(false);
+          }
+        };
+
+        return (
+          <span ref={btnWrap} style={{ display: "inline-flex", "align-items": "center" }}>
+            <ctx.ui.Tooltip value="Force refresh preview">
+              <ctx.ui.IconButton
+                icon="refresh"
+                label="Force refresh preview"
+                size="small"
+                variant="ghost"
+                busy={syncing()}
+                onClick={() => void handleRefreshPreview()}
+              />
+            </ctx.ui.Tooltip>
+          </span>
+        );
+      },
+    });
 
     ctx.add(Slot, {
       at: "window.bottom",

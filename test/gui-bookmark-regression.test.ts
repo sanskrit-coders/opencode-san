@@ -77,4 +77,12 @@ describe("opencode-san left-panel right-click bookmarking", () => {
     expect(guiSrc).toContain("<span>Find in session</span>");
     expect(guiSrc).toContain("<span>Search all sessions…</span>");
   });
+
+  test("preview panes include force-refresh buttons", () => {
+    expect(guiSrc).toContain('at: "session.panel.end"');
+    expect(guiSrc).toContain('label="Force refresh preview"');
+    expect(guiSrc).toContain("await input.screen.file.sync(path, { force: true });");
+    expect(guiSrc).toContain('label="Refresh prompts preview"');
+    expect(guiSrc).toContain('label="Refresh prompts"');
+  });
 });
