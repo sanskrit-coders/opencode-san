@@ -68,4 +68,13 @@ describe("opencode-san left-panel right-click bookmarking", () => {
     expect(guiSrc).toContain("props.registerRefresh?.(handleRefresh);");
     expect(guiSrc).toContain("onClick={() => void triggerPaneRefresh?.()}");
   });
+
+  test("main pane right-click context menu offers Find in session and Search all sessions", () => {
+    expect(guiSrc).toContain('readonly source: "main";');
+    expect(guiSrc).toContain('document.addEventListener("contextmenu", onMainContextMenu, false);');
+    expect(guiSrc).toContain('ctx.commands.run("session.search")');
+    expect(guiSrc).toContain('openSearchDialog("sessions", undefined, q || undefined)');
+    expect(guiSrc).toContain("<span>Find in session</span>");
+    expect(guiSrc).toContain("<span>Search all sessions…</span>");
+  });
 });

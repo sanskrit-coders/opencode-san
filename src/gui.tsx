@@ -908,16 +908,24 @@ function sortGroupsReverseChronological<T extends { readonly updatedAt?: number 
   return [...groups].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
-interface ContextMenuState {
-  readonly x: number;
-  readonly y: number;
-  readonly source: "dialog" | "pane" | "tabbar";
-  readonly sessions: readonly BookmarkedSession[];
-  readonly tabKeys?: readonly string[];
-  readonly showOpenAction?: boolean;
-  readonly showCloseTabsAction?: boolean;
-  readonly onDone?: () => void;
-}
+type ContextMenuState =
+  | {
+      readonly x: number;
+      readonly y: number;
+      readonly source: "dialog" | "pane" | "tabbar";
+      readonly sessions: readonly BookmarkedSession[];
+      readonly tabKeys?: readonly string[];
+      readonly showOpenAction?: boolean;
+      readonly showCloseTabsAction?: boolean;
+      readonly onDone?: () => void;
+    }
+  | {
+      readonly x: number;
+      readonly y: number;
+      readonly source: "main";
+      readonly selectedText: string;
+      readonly hasCurrentSession: boolean;
+    };
 
 export default Plugin.define({
   ...definition,
@@ -1137,11 +1145,111 @@ export default Plugin.define({
       | undefined;
 
     const renderFloatingMenu = (m: ContextMenuState) => {
+      const left = Math.min(m.x, Math.max(8, window.innerWidth - 270));
+      const top = Math.min(m.y, Math.max(8, window.innerHeight - 320));
+
+      if (m.source === "main") {
+        const preview = m.selectedText
+          ? m.selectedText.length > 26
+            ? `${m.selectedText.slice(0, 26)}…`
+            : m.selectedText
+          : "";
+        const fillSessionSearchInput = (q: string, attempt = 0) => {
+          const inp = document.querySelector<HTMLInputElement>(
+            '[data-component="timeline-search-bar"] input',
+          );
+          if (inp) {
+            inp.value = q;
+            inp.dispatchEvent(new Event("input", { bubbles: true }));
+            inp.focus();
+            inp.select();
+          } else if (attempt < 6) {
+            requestAnimationFrame(() => fillSessionSearchInput(q, attempt + 1));
+          }
+        };
+
+        return (
+          <div
+            class="oss-ctx-menu"
+            style={{ left: `${left}px`, top: `${top}px` }}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <div class="oss-ctx-label">{preview ? `Search “${preview}”` : "Main pane"}</div>
+            <Show when={m.hasCurrentSession}>
+              <button
+                type="button"
+                class="oss-ctx-item"
+                onClick={() => {
+                  const q = m.selectedText;
+                  closeCtxMenu();
+                  ctx.commands.run("session.search");
+                  if (q) {
+                    requestAnimationFrame(() => fillSessionSearchInput(q));
+                  }
+                }}
+              >
+                <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
+                  <ctx.ui.Icon name="magnifying-glass" size="small" />
+                  <span>Find in session</span>
+                </span>
+                <span class="oss-kbd">Ctrl+F</span>
+              </button>
+            </Show>
+            <button
+              type="button"
+              class="oss-ctx-item"
+              onClick={() => {
+                const q = m.selectedText;
+                closeCtxMenu();
+                openSearchDialog("sessions", undefined, q || undefined);
+              }}
+            >
+              <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
+                <ctx.ui.Icon name="magnifying-glass" size="small" />
+                <span>Search all sessions…</span>
+              </span>
+              <span class="oss-kbd">Ctrl+Shift+K</span>
+            </button>
+            <Show when={m.hasCurrentSession}>
+              <button
+                type="button"
+                class="oss-ctx-item"
+                onClick={() => {
+                  const q = m.selectedText;
+                  closeCtxMenu();
+                  openSessionPromptsDialog(undefined, q || undefined);
+                }}
+              >
+                <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
+                  <ctx.ui.Icon name="comment" size="small" />
+                  <span>Inspect session prompts</span>
+                </span>
+                <span class="oss-kbd">Alt+I</span>
+              </button>
+            </Show>
+            <Show when={m.selectedText}>
+              <div class="oss-ctx-sep" />
+              <button
+                type="button"
+                class="oss-ctx-item"
+                onClick={() => {
+                  void ctx.system.copy(m.selectedText);
+                  closeCtxMenu();
+                }}
+              >
+                <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
+                  <ctx.ui.Icon name="copy" size="small" />
+                  <span>Copy</span>
+                </span>
+              </button>
+            </Show>
+          </div>
+        );
+      }
+
       const groups = ctx.stores.bookmarks.value.groups;
       const count = m.sessions.length;
       const allDone = m.sessions.every((s) => isSessionDone(s.id));
-      const left = Math.min(m.x, Math.max(8, window.innerWidth - 270));
-      const top = Math.min(m.y, Math.max(8, window.innerHeight - 320));
 
       return (
         <div
@@ -1358,6 +1466,37 @@ export default Plugin.define({
       });
     };
 
+    const onMainContextMenu = (e: MouseEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest?.("main")) return;
+      if (
+        target.closest(
+          '.oss-ctx-menu, .oss-explorer-aside, [data-slot="dialog-content"], [data-corvu-menu-content], [role="menu"], [data-component="terminal"], #browser-panel',
+        )
+      ) {
+        return;
+      }
+      if (target.closest("img, video, a[href]")) return;
+      if (
+        target.isContentEditable ||
+        target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')
+      ) {
+        return;
+      }
+
+      const selectedText = window.getSelection()?.toString()?.trim() ?? "";
+      e.preventDefault();
+      e.stopPropagation();
+      setCtxMenu({
+        x: e.clientX,
+        y: e.clientY,
+        source: "main",
+        selectedText,
+        hasCurrentSession: !!ctx.sessions.current(),
+      });
+    };
+
     const onDocKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && ctxMenu()) {
         closeCtxMenu();
@@ -1367,11 +1506,13 @@ export default Plugin.define({
     document.addEventListener("pointerdown", onDocPointerDown, true);
     document.addEventListener("click", onDocClickCapture, true);
     document.addEventListener("contextmenu", onDocContextMenuCapture, true);
+    document.addEventListener("contextmenu", onMainContextMenu, false);
     document.addEventListener("keydown", onDocKeyDown, true);
     onCleanup(() => {
       document.removeEventListener("pointerdown", onDocPointerDown, true);
       document.removeEventListener("click", onDocClickCapture, true);
       document.removeEventListener("contextmenu", onDocContextMenuCapture, true);
+      document.removeEventListener("contextmenu", onMainContextMenu, false);
       document.removeEventListener("keydown", onDocKeyDown, true);
     });
 
@@ -1379,6 +1520,7 @@ export default Plugin.define({
       readonly variant: "dialog" | "pane";
       readonly initialView?: "sessions" | "openTabs" | "bookmarks";
       readonly initialBookmarkDraft?: readonly BookmarkedSession[];
+      readonly initialQuery?: string;
       readonly onRequestClose?: () => void;
       readonly registerInlineTrigger?: (
         fn: (sessions: readonly BookmarkedSession[], onSaved?: () => void) => void,
@@ -1404,7 +1546,7 @@ export default Plugin.define({
       const [viewMode, setViewMode] = createSignal<"sessions" | "openTabs" | "bookmarks">(
         props.initialView ?? "sessions",
       );
-      const [query, setQuery] = createSignal("");
+      const [query, setQuery] = createSignal(props.initialQuery ?? "");
       const [bookmarkQuery, setBookmarkQuery] = createSignal("");
       const [bookmarkMatchSessions, setBookmarkMatchSessions] = createSignal(false);
       const [scopeCurrentDir, setScopeCurrentDir] = createSignal(false);
@@ -3647,11 +3789,14 @@ export default Plugin.define({
       );
     }
 
-    const openSessionPromptsDialog = (target?: {
-      readonly id: string;
-      readonly title?: string;
-      readonly directory?: string;
-    }) => {
+    const openSessionPromptsDialog = (
+      target?: {
+        readonly id: string;
+        readonly title?: string;
+        readonly directory?: string;
+      },
+      initialFilter?: string,
+    ) => {
       const mounted = ctx.sessions.current();
       const sessionId = target?.id ?? mounted?.id;
       if (!sessionId) {
@@ -3668,7 +3813,7 @@ export default Plugin.define({
         const [loading, setLoading] = createSignal(true);
         const [error, setError] = createSignal<string | null>(null);
         const [prompts, setPrompts] = createSignal<readonly SessionPromptEntry[]>([]);
-        const [filter, setFilter] = createSignal("");
+        const [filter, setFilter] = createSignal(initialFilter ?? "");
 
         void ctx.client
           .rpc(SessionSearchRpc)
@@ -3814,6 +3959,7 @@ export default Plugin.define({
     const openSearchDialog = (
       initialView: "sessions" | "openTabs" | "bookmarks" = "sessions",
       initialBookmarkDraft?: readonly BookmarkedSession[],
+      initialQuery?: string,
     ) => {
       if (activeDialog) {
         activeDialog.close();
@@ -3887,6 +4033,7 @@ export default Plugin.define({
               variant="dialog"
               initialView={initialView}
               initialBookmarkDraft={initialBookmarkDraft}
+              initialQuery={initialQuery}
               onRequestClose={dialog.close}
               registerInlineTrigger={(fn) => {
                 triggerInlineBookmarkInDialog = fn;
