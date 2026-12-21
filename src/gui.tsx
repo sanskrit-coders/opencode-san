@@ -99,6 +99,8 @@ const STYLES = `
   z-index: 99999;
   min-width: 230px;
   max-width: 300px;
+  max-height: min(70vh, 460px);
+  overflow-y: auto;
   padding: 5px;
   border-radius: 9px;
   border: 1px solid color-mix(in oklch, currentColor 18%, transparent);
@@ -926,6 +928,7 @@ type ContextMenuState =
       readonly source: "main";
       readonly selectedText: string;
       readonly hasCurrentSession: boolean;
+      readonly currentSession?: BookmarkedSession;
     };
 
 export default Plugin.define({
@@ -1058,6 +1061,21 @@ export default Plugin.define({
       };
     };
 
+    const getCurrentBookmarkedSession = (): BookmarkedSession | undefined => {
+      const mounted = ctx.sessions.current();
+      if (!mounted) return undefined;
+      const data =
+        ctx.servers.get(mounted.server.id)?.data ??
+        ctx.servers.get(getBuiltinServerId())?.data;
+      const info = data?.session.get(mounted.id);
+      return {
+        server: mounted.server.id,
+        id: mounted.id,
+        title: info?.title?.trim() || mounted.id,
+        directory: mounted.directory || info?.location?.directory || "",
+      };
+    };
+
     const getCurrentOpenBookmarkedSessions = (): BookmarkedSession[] => {
       const out: BookmarkedSession[] = [];
       const seen = new Set<string>();
@@ -1146,8 +1164,83 @@ export default Plugin.define({
       | undefined;
 
     const renderFloatingMenu = (m: ContextMenuState) => {
+      const groups = sortGroupsReverseChronological(ctx.stores.bookmarks.value.groups);
       const left = Math.min(m.x, Math.max(8, window.innerWidth - 270));
-      const top = Math.min(m.y, Math.max(8, window.innerHeight - 320));
+      const maxMenuH = Math.min(460, Math.round(window.innerHeight * 0.7));
+      const top = Math.min(m.y, Math.max(8, window.innerHeight - maxMenuH - 12));
+
+      const openNewLabelFlow = (
+        source: "dialog" | "pane" | "tabbar" | "main",
+        target: readonly BookmarkedSession[],
+        doneCb?: () => void,
+      ) => {
+        if (source === "dialog" && ctx.dialogs.active() && triggerInlineBookmarkInDialog) {
+          triggerInlineBookmarkInDialog(target, doneCb);
+        } else if (
+          (source === "pane" || ctx.stores.explorer.value.open) &&
+          triggerInlineBookmarkInPane
+        ) {
+          triggerInlineBookmarkInPane(target, doneCb);
+        } else {
+          openSearchDialog("bookmarks", target);
+          doneCb?.();
+        }
+      };
+
+      const renderLabelSection = (
+        source: "dialog" | "pane" | "tabbar" | "main",
+        target: readonly BookmarkedSession[],
+        doneCb?: () => void,
+      ) => {
+        const targetIds = new Set(target.map((s) => s.id));
+        return (
+          <>
+            <button
+              type="button"
+              class="oss-ctx-item"
+              onClick={() => {
+                closeCtxMenu();
+                openNewLabelFlow(source, target, doneCb);
+              }}
+            >
+              <span>Add to new label…</span>
+              <ctx.ui.Icon name="plus" size="small" />
+            </button>
+            <Show when={groups.length > 0}>
+              <div class="oss-ctx-sep" />
+              <div class="oss-ctx-label">Add to label</div>
+              <For each={groups}>
+                {(g) => {
+                  const alreadyIn = target.length > 0 && target.every((s) => g.sessions.some((x) => x.id === s.id));
+                  const partial = !alreadyIn && g.sessions.some((x) => targetIds.has(x.id));
+                  return (
+                    <button
+                      type="button"
+                      class="oss-ctx-item"
+                      onClick={() => {
+                        addSessionsToGroup(g.id, target);
+                        doneCb?.();
+                        closeCtxMenu();
+                      }}
+                    >
+                      <span style={{ display: "flex", "align-items": "center", gap: "7px", overflow: "hidden" }}>
+                        <span class="oss-dot" style={{ background: colorHex(g.color) }} />
+                        <span style={{ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
+                          {g.name}
+                        </span>
+                      </span>
+                      <span style={{ opacity: "0.7", "font-size": "11px", "flex-shrink": "0" }}>
+                        {alreadyIn ? "✓ " : partial ? "• " : ""}
+                        {g.sessions.length}
+                      </span>
+                    </button>
+                  );
+                }}
+              </For>
+            </Show>
+          </>
+        );
+      };
 
       if (m.source === "main") {
         const preview = m.selectedText
@@ -1228,6 +1321,14 @@ export default Plugin.define({
                 <span class="oss-kbd">Alt+I</span>
               </button>
             </Show>
+            <Show when={m.currentSession}>
+              {(cur) => (
+                <>
+                  <div class="oss-ctx-sep" />
+                  {renderLabelSection("main", [cur()])}
+                </>
+              )}
+            </Show>
             <Show when={m.selectedText}>
               <div class="oss-ctx-sep" />
               <button
@@ -1248,7 +1349,6 @@ export default Plugin.define({
         );
       }
 
-      const groups = ctx.stores.bookmarks.value.groups;
       const count = m.sessions.length;
       const allDone = m.sessions.every((s) => isSessionDone(s.id));
 
@@ -1261,54 +1361,7 @@ export default Plugin.define({
           <div class="oss-ctx-label">
             {count} {count === 1 ? "session" : "sessions"} selected
           </div>
-          <button
-            type="button"
-            class="oss-ctx-item"
-            onClick={() => {
-              const target = m.sessions;
-              const doneCb = m.onDone;
-              closeCtxMenu();
-              if (m.source === "dialog" && ctx.dialogs.active() && triggerInlineBookmarkInDialog) {
-                triggerInlineBookmarkInDialog(target, doneCb);
-              } else if (
-                (m.source === "pane" || ctx.stores.explorer.value.open) &&
-                triggerInlineBookmarkInPane
-              ) {
-                triggerInlineBookmarkInPane(target, doneCb);
-              } else {
-                openSearchDialog("bookmarks", target);
-                doneCb?.();
-              }
-            }}
-          >
-            <span>Bookmark to new tab group…</span>
-            <ctx.ui.Icon name="plus" size="small" />
-          </button>
-          <Show when={groups.length > 0}>
-            <div class="oss-ctx-sep" />
-            <div class="oss-ctx-label">Add to tab group</div>
-            <For each={groups}>
-              {(g) => (
-                <button
-                  type="button"
-                  class="oss-ctx-item"
-                  onClick={() => {
-                    addSessionsToGroup(g.id, m.sessions);
-                    m.onDone?.();
-                    closeCtxMenu();
-                  }}
-                >
-                  <span style={{ display: "flex", "align-items": "center", gap: "7px", overflow: "hidden" }}>
-                    <span class="oss-dot" style={{ background: colorHex(g.color) }} />
-                    <span style={{ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
-                      {g.name}
-                    </span>
-                  </span>
-                  <span style={{ opacity: "0.6", "font-size": "11px" }}>{g.sessions.length}</span>
-                </button>
-              )}
-            </For>
-          </Show>
+          {renderLabelSection(m.source, m.sessions, m.onDone)}
           <div class="oss-ctx-sep" />
           <Show when={m.showOpenAction}>
             <button
@@ -1486,6 +1539,7 @@ export default Plugin.define({
         return;
       }
 
+      const currentSession = getCurrentBookmarkedSession();
       const selectedText = window.getSelection()?.toString()?.trim() ?? "";
       e.preventDefault();
       e.stopPropagation();
@@ -1494,7 +1548,8 @@ export default Plugin.define({
         y: e.clientY,
         source: "main",
         selectedText,
-        hasCurrentSession: !!ctx.sessions.current(),
+        hasCurrentSession: !!currentSession,
+        currentSession,
       });
     };
 
@@ -3754,7 +3809,10 @@ export default Plugin.define({
                           {(s) => {
                             const ts = () => getSessionTimestamp(s);
                             return (
-                              <div class="oss-group-item">
+                              <div
+                                class="oss-group-item"
+                                onContextMenu={(e) => openRowContextMenu(e, s)}
+                              >
                                 <button
                                   type="button"
                                   class="oss-group-item-btn"

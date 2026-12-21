@@ -11,9 +11,12 @@ describe("opencode-san left-panel right-click bookmarking", () => {
   test("ContextMenuState tracks source and routes pane right-click to triggerInlineBookmarkInPane", () => {
     expect(guiSrc).toContain('readonly source: "dialog" | "pane" | "tabbar";');
     expect(guiSrc).toContain('source: isDialog ? "dialog" : "pane"');
-    expect(guiSrc).toContain('m.source === "dialog" && ctx.dialogs.active() && triggerInlineBookmarkInDialog');
-    expect(guiSrc).toContain('(m.source === "pane" || ctx.stores.explorer.value.open) &&');
+    expect(guiSrc).toContain('source === "dialog" && ctx.dialogs.active() && triggerInlineBookmarkInDialog');
+    expect(guiSrc).toContain('(source === "pane" || ctx.stores.explorer.value.open) &&');
     expect(guiSrc).toContain("triggerInlineBookmarkInPane(target, doneCb)");
+    expect(guiSrc).toContain('<span>Add to new label…</span>');
+    expect(guiSrc).toContain('<div class="oss-ctx-label">Add to label</div>');
+    expect(guiSrc).toContain('renderLabelSection("main", [cur()])');
   });
 
   test("inline bookmark input does not remount via <Show keyed> on each keystroke", () => {
