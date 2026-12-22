@@ -1,8 +1,12 @@
 import { Schema } from "effect";
 import { app, BrowserWindow, Menu, type Input } from "electron";
+import { spawn } from "node:child_process";
+import { homedir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
-import { Command, Plugin, Slot, Store, Style, TitlebarItem, type DialogHandle } from "@opencode/plugin/gui";
+import { Command, Ipc, Plugin, Slot, Store, Style, TitlebarItem, type DialogHandle } from "@opencode/plugin/gui";
 import { Changes } from "@opencode/plugin/gui/review";
 import {
   SessionSearchRpc,
@@ -676,6 +680,102 @@ function nextColor(id: string): string {
   return GROUP_COLORS[(idx + 1) % GROUP_COLORS.length].id;
 }
 
+const VlcOpener = Ipc.define({
+  id: "opencode-san.vlc",
+  methods: {
+    open: {
+      input: Schema.Struct({
+        target: Schema.String,
+        cwd: Schema.optional(Schema.String),
+      }),
+    },
+  },
+});
+
+const VIDEO_EXT_RE =
+  /\.(?:mp4|mkv|webm|mov|avi|m4v|flv|wmv|mpg|mpeg|m2v|3gp|3g2|ts|m2ts|mts|ogv|vob|rm|rmvb|divx|asf|m3u|m3u8|pls|mpd)(?:[?#].*)?$/i;
+
+function isVideoLink(raw: string): boolean {
+  const s = raw.trim();
+  if (!s || /\s/.test(s)) return false;
+  if (VIDEO_EXT_RE.test(s)) return true;
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      const host = u.hostname.toLowerCase();
+      if (
+        ((host === "youtube.com" ||
+          host === "www.youtube.com" ||
+          host === "m.youtube.com" ||
+          host === "music.youtube.com") &&
+          (u.pathname === "/watch" ||
+            u.pathname.startsWith("/shorts/") ||
+            u.pathname.startsWith("/live/") ||
+            u.pathname.startsWith("/embed/"))) ||
+        (host === "youtu.be" && u.pathname.length > 1) ||
+        ((host === "vimeo.com" || host === "www.vimeo.com") && /^\/\d+/.test(u.pathname)) ||
+        (host === "www.twitch.tv" && u.pathname.startsWith("/videos/")) ||
+        host === "clips.twitch.tv" ||
+        ((host === "dailymotion.com" || host === "www.dailymotion.com") &&
+          u.pathname.startsWith("/video/")) ||
+        (host === "streamable.com" && u.pathname.length > 1)
+      ) {
+        return true;
+      }
+      if (/mime=video/i.test(u.search)) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function looksLikePathOrUrl(raw: string): boolean {
+  return /^(?:file:\/\/|https?:\/\/|~\/|\/|\.\.?\/|[^/\s]+\/)/i.test(raw.trim());
+}
+
+function extractVideoTarget(target: Element | null, selectedText: string): string | undefined {
+  if (!target) return undefined;
+  const videoEl = target.closest("video");
+  if (videoEl) {
+    const src =
+      videoEl.currentSrc ||
+      videoEl.getAttribute("src") ||
+      videoEl.querySelector("source")?.getAttribute("src") ||
+      "";
+    if (src.trim()) return src.trim();
+  }
+  const anchor = target.closest("a");
+  if (anchor) {
+    const raw =
+      anchor.dataset.localLink ||
+      anchor.getAttribute("href") ||
+      anchor.href ||
+      "";
+    const trimmed = raw.trim();
+    if (trimmed && (isVideoLink(trimmed) || isVideoLink(anchor.textContent?.trim() ?? ""))) {
+      return trimmed;
+    }
+  }
+  const localEl = target.closest("[data-local-link]");
+  if (localEl) {
+    const raw = localEl.getAttribute("data-local-link")?.trim() ?? "";
+    if (raw && isVideoLink(raw)) return raw;
+  }
+  const codeEl = target.closest("code");
+  if (codeEl) {
+    const txt = codeEl.textContent?.trim() ?? "";
+    if (txt && !txt.includes("\n") && looksLikePathOrUrl(txt) && isVideoLink(txt)) {
+      return txt;
+    }
+  }
+  const sel = selectedText.trim();
+  if (sel && !sel.includes("\n") && looksLikePathOrUrl(sel) && isVideoLink(sel)) {
+    return sel;
+  }
+  return undefined;
+}
+
 const OpenTabSchema = Schema.Struct({
   server: Schema.String,
   id: Schema.String,
@@ -929,12 +1029,16 @@ type ContextMenuState =
       readonly selectedText: string;
       readonly hasCurrentSession: boolean;
       readonly currentSession?: BookmarkedSession;
+      readonly videoTarget?: string;
+      readonly cwd?: string;
+      readonly inMainPane: boolean;
     };
 
 export default Plugin.define({
   ...definition,
   setup(ctx) {
     ctx.add(Style, STYLES);
+    const vlcOpener = ctx.main(VlcOpener);
 
     const getBuiltinServerId = () =>
       ctx.servers.list().find((id) => ctx.servers.get(id)?.builtin) ?? "sidecar";
@@ -1248,6 +1352,11 @@ export default Plugin.define({
             ? `${m.selectedText.slice(0, 26)}…`
             : m.selectedText
           : "";
+        const videoLabel = m.videoTarget
+          ? m.videoTarget.length > 30
+            ? `…${m.videoTarget.slice(-29)}`
+            : m.videoTarget
+          : "";
         const fillSessionSearchInput = (q: string, attempt = 0) => {
           const inp = document.querySelector<HTMLInputElement>(
             '[data-component="timeline-search-bar"] input',
@@ -1268,82 +1377,133 @@ export default Plugin.define({
             style={{ left: `${left}px`, top: `${top}px` }}
             onContextMenu={(e) => e.preventDefault()}
           >
-            <div class="oss-ctx-label">{preview ? `Search “${preview}”` : "Main pane"}</div>
-            <Show when={m.hasCurrentSession}>
+            <div class="oss-ctx-label">
+              {videoLabel
+                ? `Video: ${videoLabel}`
+                : preview
+                  ? `Search “${preview}”`
+                  : "Main pane"}
+            </div>
+            <Show when={m.videoTarget}>
+              {(vt) => (
+                <>
+                  <button
+                    type="button"
+                    class="oss-ctx-item"
+                    onClick={() => {
+                      const target = vt();
+                      const cwd = m.cwd;
+                      closeCtxMenu();
+                      void vlcOpener.open({ target, cwd }).catch((err) => {
+                        ctx.toast.show({
+                          variant: "error",
+                          title: "Failed to open in VLC",
+                          description: err instanceof Error ? err.message : String(err),
+                        });
+                      });
+                    }}
+                  >
+                    <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
+                      <ctx.ui.Icon name="outline-video" size="small" />
+                      <span>Open in VLC</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="oss-ctx-item"
+                    onClick={() => {
+                      void ctx.system.copy(vt());
+                      closeCtxMenu();
+                    }}
+                  >
+                    <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
+                      <ctx.ui.Icon name="copy" size="small" />
+                      <span>Copy video link</span>
+                    </span>
+                  </button>
+                  <Show when={m.inMainPane}>
+                    <div class="oss-ctx-sep" />
+                  </Show>
+                </>
+              )}
+            </Show>
+            <Show when={m.inMainPane}>
+              <Show when={m.hasCurrentSession}>
+                <button
+                  type="button"
+                  class="oss-ctx-item"
+                  onClick={() => {
+                    const q = m.selectedText;
+                    closeCtxMenu();
+                    ctx.commands.run("session.search");
+                    if (q) {
+                      requestAnimationFrame(() => fillSessionSearchInput(q));
+                    }
+                  }}
+                >
+                  <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
+                    <ctx.ui.Icon name="magnifying-glass" size="small" />
+                    <span>Find in session</span>
+                  </span>
+                  <span class="oss-kbd">Ctrl+F</span>
+                </button>
+              </Show>
               <button
                 type="button"
                 class="oss-ctx-item"
                 onClick={() => {
                   const q = m.selectedText;
                   closeCtxMenu();
-                  ctx.commands.run("session.search");
-                  if (q) {
-                    requestAnimationFrame(() => fillSessionSearchInput(q));
-                  }
+                  openSearchDialog("sessions", undefined, q || undefined);
                 }}
               >
                 <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
                   <ctx.ui.Icon name="magnifying-glass" size="small" />
-                  <span>Find in session</span>
+                  <span>Search all sessions…</span>
                 </span>
-                <span class="oss-kbd">Ctrl+F</span>
+                <span class="oss-kbd">Ctrl+Shift+K</span>
               </button>
-            </Show>
-            <button
-              type="button"
-              class="oss-ctx-item"
-              onClick={() => {
-                const q = m.selectedText;
-                closeCtxMenu();
-                openSearchDialog("sessions", undefined, q || undefined);
-              }}
-            >
-              <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
-                <ctx.ui.Icon name="magnifying-glass" size="small" />
-                <span>Search all sessions…</span>
-              </span>
-              <span class="oss-kbd">Ctrl+Shift+K</span>
-            </button>
-            <Show when={m.hasCurrentSession}>
-              <button
-                type="button"
-                class="oss-ctx-item"
-                onClick={() => {
-                  const q = m.selectedText;
-                  closeCtxMenu();
-                  openSessionPromptsDialog(undefined, q || undefined);
-                }}
-              >
-                <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
-                  <ctx.ui.Icon name="comment" size="small" />
-                  <span>Inspect session prompts</span>
-                </span>
-                <span class="oss-kbd">Alt+I</span>
-              </button>
-            </Show>
-            <Show when={m.currentSession}>
-              {(cur) => (
-                <>
-                  <div class="oss-ctx-sep" />
-                  {renderLabelSection("main", [cur()])}
-                </>
-              )}
-            </Show>
-            <Show when={m.selectedText}>
-              <div class="oss-ctx-sep" />
-              <button
-                type="button"
-                class="oss-ctx-item"
-                onClick={() => {
-                  void ctx.system.copy(m.selectedText);
-                  closeCtxMenu();
-                }}
-              >
-                <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
-                  <ctx.ui.Icon name="copy" size="small" />
-                  <span>Copy</span>
-                </span>
-              </button>
+              <Show when={m.hasCurrentSession}>
+                <button
+                  type="button"
+                  class="oss-ctx-item"
+                  onClick={() => {
+                    const q = m.selectedText;
+                    closeCtxMenu();
+                    openSessionPromptsDialog(undefined, q || undefined);
+                  }}
+                >
+                  <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
+                    <ctx.ui.Icon name="comment" size="small" />
+                    <span>Inspect session prompts</span>
+                  </span>
+                  <span class="oss-kbd">Alt+I</span>
+                </button>
+              </Show>
+              <Show when={m.currentSession}>
+                {(cur) => (
+                  <>
+                    <div class="oss-ctx-sep" />
+                    {renderLabelSection("main", [cur()])}
+                  </>
+                )}
+              </Show>
+              <Show when={m.selectedText}>
+                <div class="oss-ctx-sep" />
+                <button
+                  type="button"
+                  class="oss-ctx-item"
+                  onClick={() => {
+                    void ctx.system.copy(m.selectedText);
+                    closeCtxMenu();
+                  }}
+                >
+                  <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
+                    <ctx.ui.Icon name="copy" size="small" />
+                    <span>Copy</span>
+                  </span>
+                </button>
+              </Show>
             </Show>
           </div>
         );
@@ -1523,7 +1683,7 @@ export default Plugin.define({
     const onMainContextMenu = (e: MouseEvent) => {
       if (e.defaultPrevented) return;
       const target = e.target as HTMLElement | null;
-      if (!target?.closest?.("main")) return;
+      if (!target) return;
       if (
         target.closest(
           '.oss-ctx-menu, .oss-explorer-aside, [data-slot="dialog-content"], [data-corvu-menu-content], [role="menu"], [data-component="terminal"], #browser-panel',
@@ -1531,7 +1691,6 @@ export default Plugin.define({
       ) {
         return;
       }
-      if (target.closest("img, video, a[href]")) return;
       if (
         target.isContentEditable ||
         target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')
@@ -1539,8 +1698,15 @@ export default Plugin.define({
         return;
       }
 
-      const currentSession = getCurrentBookmarkedSession();
       const selectedText = window.getSelection()?.toString()?.trim() ?? "";
+      const videoTarget = extractVideoTarget(target, selectedText);
+      const inMainPane = !!target.closest("main");
+      const inSidePanel = !!target.closest("#review-panel");
+      if (!inMainPane && !(inSidePanel && videoTarget)) return;
+      if (!videoTarget && target.closest("img, video, a[href]")) return;
+
+      const currentSession = getCurrentBookmarkedSession();
+      const cwd = ctx.sessions.current()?.directory;
       e.preventDefault();
       e.stopPropagation();
       setCtxMenu({
@@ -1550,6 +1716,9 @@ export default Plugin.define({
         selectedText,
         hasCurrentSession: !!currentSession,
         currentSession,
+        videoTarget,
+        cwd,
+        inMainPane,
       });
     };
 
@@ -4456,6 +4625,41 @@ export default Plugin.define({
     );
   },
   main(ctx) {
+    ctx.provide(VlcOpener, {
+      open: async ({ target, cwd }) => {
+        let resolved = target.trim();
+        if (/^file:\/\//i.test(resolved)) {
+          try {
+            resolved = fileURLToPath(resolved);
+          } catch {
+            // Keep original file:// URL; VLC supports URLs as well.
+          }
+        } else if (resolved.startsWith("~/")) {
+          resolved = path.join(homedir(), resolved.slice(2));
+        } else if (
+          !/^[a-z][a-z0-9+.-]*:\/\//i.test(resolved) &&
+          !path.isAbsolute(resolved) &&
+          cwd
+        ) {
+          resolved = path.resolve(cwd, resolved);
+        }
+
+        const cmd = process.platform === "darwin" ? "open" : "vlc";
+        const args = process.platform === "darwin" ? ["-a", "VLC", resolved] : [resolved];
+        await new Promise<void>((resolve, reject) => {
+          const child = spawn(cmd, args, {
+            detached: true,
+            stdio: "ignore",
+          });
+          child.once("error", reject);
+          child.once("spawn", () => {
+            child.unref();
+            resolve();
+          });
+        });
+      },
+    });
+
     if (process.platform === "darwin") return;
 
     const prevMenu = Menu.getApplicationMenu();

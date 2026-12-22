@@ -88,4 +88,13 @@ describe("opencode-san left-panel right-click bookmarking", () => {
     expect(guiSrc).toContain('label="Refresh prompts preview"');
     expect(guiSrc).toContain('label="Refresh prompts"');
   });
+
+  test("right-clicking a video link offers Open in VLC via main-process IPC", () => {
+    expect(guiSrc).toContain('const VlcOpener = Ipc.define({');
+    expect(guiSrc).toContain("function isVideoLink(raw: string): boolean");
+    expect(guiSrc).toContain("function extractVideoTarget(");
+    expect(guiSrc).toContain("<span>Open in VLC</span>");
+    expect(guiSrc).toContain("ctx.provide(VlcOpener,");
+    expect(guiSrc).toContain('const cmd = process.platform === "darwin" ? "open" : "vlc";');
+  });
 });
