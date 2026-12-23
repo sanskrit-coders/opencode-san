@@ -692,6 +692,31 @@ const VlcOpener = Ipc.define({
   },
 });
 
+const ZoomController = Ipc.define({
+  id: "opencode-san.zoom",
+  methods: {
+    step: {
+      input: Schema.Struct({
+        zoomIn: Schema.Boolean,
+      }),
+      output: Schema.Number,
+    },
+  },
+});
+
+const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3] as const;
+
+function stepZoomFactor(current: number, zoomIn: boolean): number {
+  const eps = 0.015;
+  if (zoomIn) {
+    return ZOOM_STEPS.find((z) => z > current + eps) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
+  }
+  for (let i = ZOOM_STEPS.length - 1; i >= 0; i--) {
+    if (ZOOM_STEPS[i] < current - eps) return ZOOM_STEPS[i];
+  }
+  return ZOOM_STEPS[0];
+}
+
 const VIDEO_EXT_RE =
   /\.(?:mp4|mkv|webm|mov|avi|m4v|flv|wmv|mpg|mpeg|m2v|3gp|3g2|ts|m2ts|mts|ogv|vob|rm|rmvb|divx|asf|m3u|m3u8|pls|mpd)(?:[?#].*)?$/i;
 
@@ -1039,6 +1064,52 @@ export default Plugin.define({
   setup(ctx) {
     ctx.add(Style, STYLES);
     const vlcOpener = ctx.main(VlcOpener);
+    const zoomController = ctx.main(ZoomController);
+
+    let wheelAccum = 0;
+    let wheelTimer: ReturnType<typeof setTimeout> | undefined;
+    const onCtrlWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey || e.altKey || e.metaKey) return;
+      if (
+        e.target instanceof Element &&
+        e.target.closest('[data-component="image-preview"], [data-component="diagram-preview"]')
+      ) {
+        return;
+      }
+      const rawDelta =
+        e.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? e.deltaY * 16
+          : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? e.deltaY * window.innerHeight
+            : e.deltaY;
+      if (!rawDelta) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (Math.abs(rawDelta) >= 20) {
+        wheelAccum = 0;
+        clearTimeout(wheelTimer);
+        void zoomController.step({ zoomIn: rawDelta < 0 }).catch(() => void 0);
+        return;
+      }
+
+      wheelAccum += rawDelta;
+      clearTimeout(wheelTimer);
+      wheelTimer = setTimeout(() => {
+        wheelAccum = 0;
+      }, 160);
+      if (Math.abs(wheelAccum) >= 24) {
+        const zoomIn = wheelAccum < 0;
+        wheelAccum = 0;
+        void zoomController.step({ zoomIn }).catch(() => void 0);
+      }
+    };
+    window.addEventListener("wheel", onCtrlWheel, { capture: true, passive: false });
+    onCleanup(() => {
+      clearTimeout(wheelTimer);
+      window.removeEventListener("wheel", onCtrlWheel, { capture: true });
+    });
 
     const getBuiltinServerId = () =>
       ctx.servers.list().find((id) => ctx.servers.get(id)?.builtin) ?? "sidecar";
@@ -4657,6 +4728,20 @@ export default Plugin.define({
             resolve();
           });
         });
+      },
+    });
+
+    ctx.provide(ZoomController, {
+      step: ({ zoomIn }, caller) => {
+        const win =
+          ctx.windows.get(caller.window) ??
+          BrowserWindow.getFocusedWindow() ??
+          BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());
+        if (!win || win.isDestroyed()) return 1;
+        const cur = win.webContents.getZoomFactor();
+        const next = stepZoomFactor(cur, zoomIn);
+        win.webContents.setZoomFactor(next);
+        return next;
       },
     });
 

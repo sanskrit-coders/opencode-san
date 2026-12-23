@@ -97,4 +97,12 @@ describe("opencode-san left-panel right-click bookmarking", () => {
     expect(guiSrc).toContain("ctx.provide(VlcOpener,");
     expect(guiSrc).toContain('const cmd = process.platform === "darwin" ? "open" : "vlc";');
   });
+
+  test("Ctrl+Wheel zooms in and out via ZoomController IPC", () => {
+    expect(guiSrc).toContain('const ZoomController = Ipc.define({');
+    expect(guiSrc).toContain("function stepZoomFactor(current: number, zoomIn: boolean): number");
+    expect(guiSrc).toContain('window.addEventListener("wheel", onCtrlWheel, { capture: true, passive: false });');
+    expect(guiSrc).toContain("ctx.provide(ZoomController,");
+    expect(guiSrc).toContain("win.webContents.setZoomFactor(next);");
+  });
 });

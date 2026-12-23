@@ -12,6 +12,8 @@ declare module "electron" {
 
   export interface WebContents {
     setIgnoreMenuShortcuts(ignore: boolean): void;
+    getZoomFactor(): number;
+    setZoomFactor(factor: number): void;
     on(event: "before-input-event", listener: (event: unknown, input: Input) => void): this;
     off(event: "before-input-event", listener: (event: unknown, input: Input) => void): this;
   }
@@ -24,6 +26,7 @@ declare module "electron" {
 
   export namespace BrowserWindow {
     function getAllWindows(): BrowserWindow[];
+    function getFocusedWindow(): BrowserWindow | null;
   }
 
   export interface NativeImage {}
