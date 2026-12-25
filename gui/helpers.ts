@@ -456,3 +456,103 @@ export function buildConcatenatedPromptPayload(
   if (skills.length > 0) out.skills = skills;
   return out;
 }
+
+export interface RunningJobInfo {
+  readonly id: string;
+  readonly sessionID: string;
+  readonly kind: "shell" | "subagent" | "image" | "video" | "codemode" | string;
+  readonly status: string;
+  readonly title: string;
+  readonly command?: string;
+  readonly startedAt?: number;
+}
+
+function toRunningJobInfo(raw: unknown): RunningJobInfo | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== "string" || typeof obj.sessionID !== "string") return null;
+  const status = typeof obj.status === "string" ? obj.status : "";
+  const kind = typeof obj.kind === "string" ? obj.kind : "shell";
+  const command = typeof obj.command === "string" ? obj.command : undefined;
+  const rawTitle =
+    typeof obj.title === "string" && obj.title.trim()
+      ? obj.title.trim()
+      : typeof obj.description === "string" && obj.description.trim()
+        ? obj.description.trim()
+        : command?.trim() || "";
+  const timeObj = obj.time as Record<string, unknown> | undefined;
+  const startedAt = timeObj && typeof timeObj.started === "number" ? timeObj.started : undefined;
+  return {
+    id: obj.id,
+    sessionID: obj.sessionID,
+    kind,
+    status,
+    title: rawTitle.replace(/\s+/g, " ").slice(0, 140),
+    command,
+    startedAt,
+  };
+}
+
+export function parseRunningJobsResponse(raw: unknown): RunningJobInfo[] {
+  const list = extractInboxList(raw);
+  const out: RunningJobInfo[] = [];
+  for (const item of list) {
+    const job = toRunningJobInfo(item);
+    if (job && job.status === "running") out.push(job);
+  }
+  return out;
+}
+
+export function applyJobUpdatedEvent(
+  bySession: Map<string, RunningJobInfo[]>,
+  eventData: unknown,
+): boolean {
+  if (!eventData || typeof eventData !== "object") return false;
+  const infoRaw = (eventData as { info?: unknown }).info ?? eventData;
+  const job = toRunningJobInfo(infoRaw);
+  if (!job) return false;
+  const existing = bySession.get(job.sessionID) ?? [];
+  const filtered = existing.filter((j) => j.id !== job.id);
+  if (job.status === "running") {
+    filtered.push(job);
+    bySession.set(job.sessionID, filtered);
+    return true;
+  }
+  if (filtered.length > 0) {
+    bySession.set(job.sessionID, filtered);
+    return true;
+  }
+  return bySession.delete(job.sessionID);
+}
+
+export function summarizeRunningJobs(jobs: readonly RunningJobInfo[]): {
+  hasShell: boolean;
+  shellCount: number;
+  primaryKind: string | null;
+  otherKinds: string[];
+  tooltip: string;
+} {
+  if (jobs.length === 0) {
+    return { hasShell: false, shellCount: 0, primaryKind: null, otherKinds: [], tooltip: "" };
+  }
+  let shellCount = 0;
+  const others: string[] = [];
+  const previews: string[] = [];
+  for (const j of jobs) {
+    if (j.kind === "shell") {
+      shellCount += 1;
+    } else if (!others.includes(j.kind)) {
+      others.push(j.kind);
+    }
+    const label = j.title ? `${j.kind}: ${j.title}` : j.kind;
+    previews.push(label);
+  }
+  const primaryKind = shellCount > 0 ? "shell" : jobs[0].kind;
+  return {
+    hasShell: shellCount > 0,
+    shellCount,
+    primaryKind,
+    otherKinds: others,
+    tooltip: `Running in background:\n${previews.slice(0, 4).join("\n")}`,
+  };
+}

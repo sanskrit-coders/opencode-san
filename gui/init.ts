@@ -1,6 +1,7 @@
 import plugin from "@opencode/plugin";
 import ui from "@opencode/ui";
 import {
+  applyJobUpdatedEvent,
   buildConcatenatedPromptPayload,
   buildDateTree,
   colorHex,
@@ -14,13 +15,16 @@ import {
   matchesBookmarkFilter,
   nextColor,
   pad2,
+  parseRunningJobsResponse,
   resolveVlcTarget,
   shortDir,
   shortModel,
   sortGroupsReverseChronological,
   suggestGroupName,
+  summarizeRunningJobs,
   type BookmarkedSession,
   type BookmarkGroup,
+  type RunningJobInfo,
   type SessionSearchItem,
 } from "./helpers";
 
@@ -662,7 +666,7 @@ export default plugin.defineWindow((ctx) => {
         redraw();
         try {
           if (forceSync) {
-            await callRpc("refresh", {});
+            await Promise.all([callRpc("refresh", {}), refreshRunningJobs()]);
           }
           const dir = Sessions.Routed()?.directory;
           const doneList = doneStore.Get().ids;
@@ -906,6 +910,61 @@ export default plugin.defineWindow((ctx) => {
     redraw();
   }
 
+  const runningJobsBySession = new Map<string, RunningJobInfo[]>();
+  let jobsVersion = 0;
+  let jobsSyncInFlight = false;
+
+  async function refreshRunningJobs() {
+    if (jobsSyncInFlight || !Server.IsLive()) return;
+    jobsSyncInFlight = true;
+    try {
+      const readyServers = Servers.List()
+        .filter((s) => s.state === "ready")
+        .map((s) => s.key);
+      const targets = readyServers.length > 0 ? readyServers : [undefined];
+      const next = new Map<string, RunningJobInfo[]>();
+      const results = await Promise.all(
+        targets.map((srv) =>
+          Server.RequestAsync<unknown>(
+            "GET",
+            "/api/experimental/job?status=running",
+            undefined,
+            srv ? { server: srv } : undefined,
+          ).catch(() => null),
+        ),
+      );
+      for (const res of results) {
+        if (!res || !res.ok) continue;
+        for (const job of parseRunningJobsResponse(res.json)) {
+          const list = next.get(job.sessionID) ?? [];
+          if (!list.some((j) => j.id === job.id)) {
+            list.push(job);
+            next.set(job.sessionID, list);
+          }
+        }
+      }
+      runningJobsBySession.clear();
+      for (const [sid, list] of next) {
+        runningJobsBySession.set(sid, list);
+      }
+      jobsVersion += 1;
+      redraw();
+    } finally {
+      jobsSyncInFlight = false;
+    }
+  }
+
+  Server.OnEvent("experimental.job.", { server: "*" }).Connect((ev) => {
+    if (applyJobUpdatedEvent(runningJobsBySession, ev.data)) {
+      jobsVersion += 1;
+      redraw();
+    }
+  });
+
+  Servers.Changed.Connect(() => {
+    void refreshRunningJobs();
+  });
+
   Sessions.RoutedChanged.Connect(() => {
     revealFocusedInSidebar(false);
     redraw();
@@ -919,12 +978,22 @@ export default plugin.defineWindow((ctx) => {
     const s = (server ? Sessions.Get(sessionId, server) : null) ?? Sessions.Get(sessionId);
     const status = s?.status;
     const busy = Boolean(s?.busy || status === "busy");
-    return { status, busy };
+    const jobs = runningJobsBySession.get(sessionId) ?? [];
+    return { status, busy, jobs };
+  }
+
+  function jobIconName(kind: string): "terminal" | "branch" | "photo" | "outline-video" | "code" {
+    if (kind === "shell") return "terminal";
+    if (kind === "subagent") return "branch";
+    if (kind === "image") return "photo";
+    if (kind === "video") return "outline-video";
+    return "code";
   }
 
   function renderSessionStatusIcon(
     status: SessionStatus | undefined,
     busy: boolean,
+    jobs: readonly RunningJobInfo[],
     isFocused: boolean,
     isOpenTab: boolean,
   ): UiNode | null {
@@ -955,6 +1024,14 @@ export default plugin.defineWindow((ctx) => {
         color: "status-success",
         spin: true,
         help: "Running",
+      });
+    }
+    if (jobs.length > 0) {
+      const summary = summarizeRunningJobs(jobs);
+      return ui.icon(jobIconName(summary.primaryKind ?? "shell"), {
+        size: 12,
+        color: "status-success",
+        help: summary.tooltip,
       });
     }
     if (isFocused) {
@@ -993,14 +1070,44 @@ export default plugin.defineWindow((ctx) => {
     return null;
   }
 
+  function renderRunningJobsBadges(jobs: readonly RunningJobInfo[]): UiNode[] {
+    if (jobs.length === 0) return [];
+    const summary = summarizeRunningJobs(jobs);
+    const out: UiNode[] = [];
+    if (summary.hasShell) {
+      out.push(
+        ui.badge({
+          text: summary.shellCount > 1 ? `shell ×${summary.shellCount}` : "shell",
+          variant: "success",
+          icon: "terminal",
+          help: summary.tooltip,
+        }),
+      );
+    }
+    for (const kind of summary.otherKinds) {
+      out.push(
+        ui.badge({
+          text: kind,
+          variant: "success",
+          icon: jobIconName(kind),
+          help: summary.tooltip,
+        }),
+      );
+    }
+    return out;
+  }
+
   // Initial load for sidebar explorer + retry once server connects
   Server.Connected.Connect((up) => {
-    if (up && (sidebarCtrl.error || (sidebarCtrl.items.length === 0 && !sidebarCtrl.loading))) {
-      void sidebarCtrl.runSearch(false);
+    if (up) {
+      void refreshRunningJobs();
+      if (sidebarCtrl.error || (sidebarCtrl.items.length === 0 && !sidebarCtrl.loading)) {
+        void sidebarCtrl.runSearch(false);
+      }
     }
   });
   task.spawn(async () => {
-    await sidebarCtrl.runSearch(false);
+    await Promise.all([sidebarCtrl.runSearch(false), refreshRunningJobs()]);
     revealFocusedInSidebar(true);
   });
 
@@ -1047,6 +1154,7 @@ export default plugin.defineWindow((ctx) => {
           active: t.active,
           status: live.status,
           busy: live.busy,
+          jobs: live.jobs,
           session: {
             server: t.server || defaultServerKey(),
             id: t.sessionId!,
@@ -1057,7 +1165,10 @@ export default plugin.defineWindow((ctx) => {
         };
       });
     const openStatusStamp = openTabsEntries
-      .map((e) => `${e.session.id}:${e.status ?? (e.busy ? "busy" : "idle")}:${e.active ? 1 : 0}`)
+      .map(
+        (e) =>
+          `${e.session.id}:${e.status ?? (e.busy ? "busy" : "idle")}:${e.jobs.length}:${e.active ? 1 : 0}`,
+      )
       .join(",");
 
     const itemTimeMap = new Map<string, number>();
@@ -1079,6 +1190,7 @@ export default plugin.defineWindow((ctx) => {
 
     const version = [
       changed.Version(),
+      jobsVersion,
       bookmarksStore.Version(),
       doneStore.Version(),
       ctrl.searchEditor.Version(),
@@ -1555,6 +1667,7 @@ export default plugin.defineWindow((ctx) => {
                               renderSessionStatusIcon(
                                 liveState.status,
                                 liveState.busy,
+                                liveState.jobs,
                                 isFocused,
                                 isOpenTab,
                               ),
@@ -1573,6 +1686,7 @@ export default plugin.defineWindow((ctx) => {
                             ]),
                             ui.row({ w: "full", align: "center", gap: 4, clip: true }, [
                               renderSessionStatusBadge(liveState.status, liveState.busy),
+                              ...renderRunningJobsBadges(liveState.jobs),
                               ...chips,
                               ui.text(shortDir(item.directory), {
                                 mono: true,
@@ -1864,6 +1978,7 @@ export default plugin.defineWindow((ctx) => {
                             renderSessionStatusIcon(
                               entry.status,
                               entry.busy,
+                              entry.jobs,
                               entry.active,
                               true,
                             ),
@@ -1877,6 +1992,7 @@ export default plugin.defineWindow((ctx) => {
                           ]),
                           ui.row({ w: "full", align: "center", gap: 4, clip: true }, [
                             renderSessionStatusBadge(entry.status, entry.busy),
+                            ...renderRunningJobsBadges(entry.jobs),
                             ...chips,
                             ui.text(shortDir(entry.session.directory), {
                               mono: true,
@@ -2134,9 +2250,18 @@ export default plugin.defineWindow((ctx) => {
                                   renderSessionStatusIcon(
                                     live.status,
                                     live.busy,
+                                    live.jobs,
                                     isFocused,
                                     isOpenTab,
                                   ),
+                                  ...(live.jobs.length > 0 &&
+                                  (live.busy ||
+                                    live.status === "busy" ||
+                                    live.status === "waiting-question" ||
+                                    live.status === "waiting-permission" ||
+                                    live.status === "error")
+                                    ? renderRunningJobsBadges(live.jobs)
+                                    : []),
                                   ui.text(s.title, {
                                     size: 12,
                                     weight: "medium",
@@ -2195,7 +2320,7 @@ export default plugin.defineWindow((ctx) => {
       dialogCtrl.searchEditor.SetText(initialQuery);
     }
     Dialog.Open("explorer", {});
-    void dialogCtrl.runSearch(false);
+    void Promise.all([dialogCtrl.runSearch(false), refreshRunningJobs()]);
     if (initialView === "sessions") dialogCtrl.searchEditor.Focus();
     else if (initialView === "bookmarks") dialogCtrl.labelFilterEditor.Focus();
   }

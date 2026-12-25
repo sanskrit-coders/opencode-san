@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  applyJobUpdatedEvent,
   buildConcatenatedPromptPayload,
   buildDateTree,
   extractMessageMarkdown,
@@ -10,8 +11,11 @@ import {
   hasQueuedControlItems,
   isVideoLink,
   matchesBookmarkFilter,
+  parseRunningJobsResponse,
   resolveVlcTarget,
   sortGroupsReverseChronological,
+  summarizeRunningJobs,
+  type RunningJobInfo,
 } from "../gui/helpers.js";
 
 const initSrc = fs.readFileSync(
@@ -166,6 +170,61 @@ describe("opencode-san v2.6+ manifest and plugin wiring", () => {
     ]);
   });
 
+  test("running job helpers parse /api/experimental/job and update on experimental.job.updated", () => {
+    const parsed = parseRunningJobsResponse({
+      data: [
+        {
+          id: "sh_1",
+          sessionID: "ses_1",
+          kind: "shell",
+          status: "running",
+          title: "doc-curation pdf drive-ocr",
+          time: { started: 1000 },
+        },
+        {
+          id: "sh_done",
+          sessionID: "ses_2",
+          kind: "shell",
+          status: "completed",
+          title: "done cmd",
+        },
+      ],
+    });
+    expect(parsed.length).toBe(1);
+    expect(parsed[0].sessionID).toBe("ses_1");
+
+    const map = new Map<string, RunningJobInfo[]>();
+    expect(
+      applyJobUpdatedEvent(map, {
+        info: { id: "sh_1", sessionID: "ses_1", kind: "shell", status: "running", title: "ocr" },
+      }),
+    ).toBe(true);
+    expect(
+      applyJobUpdatedEvent(map, {
+        info: { id: "sub_1", sessionID: "ses_1", kind: "subagent", status: "running", description: "explore" },
+      }),
+    ).toBe(true);
+    const summary = summarizeRunningJobs(map.get("ses_1") ?? []);
+    expect(summary.hasShell).toBe(true);
+    expect(summary.shellCount).toBe(1);
+    expect(summary.primaryKind).toBe("shell");
+    expect(summary.otherKinds).toEqual(["subagent"]);
+    expect(summary.tooltip).toContain("shell: ocr");
+
+    expect(
+      applyJobUpdatedEvent(map, {
+        info: { id: "sh_1", sessionID: "ses_1", kind: "shell", status: "completed", title: "ocr" },
+      }),
+    ).toBe(true);
+    expect(map.get("ses_1")?.length).toBe(1);
+    expect(
+      applyJobUpdatedEvent(map, {
+        info: { id: "sub_1", sessionID: "ses_1", kind: "subagent", status: "completed" },
+      }),
+    ).toBe(true);
+    expect(map.has("ses_1")).toBe(false);
+  });
+
   test("init.ts wires Labels, Ctrl+Tab, sidebar explorer, preview refresh, context Copy Markdown, concat queued, and VLC", () => {
     expect(initSrc).toContain("`Labels (${groups.length})`");
     expect(initSrc).toContain('"ctrl+tab", "ctrl+shift+tab"');
@@ -186,5 +245,8 @@ describe("opencode-san v2.6+ manifest and plugin wiring", () => {
     expect(initSrc).toContain('"opencode-san.session-search"');
     expect(initSrc).toContain('"output" in body');
     expect(initSrc).toContain("Server.Connected.Connect(");
+    expect(initSrc).toContain("/api/experimental/job?status=running");
+    expect(initSrc).toContain('Server.OnEvent("experimental.job."');
+    expect(initSrc).toContain("renderRunningJobsBadges");
   });
 });
