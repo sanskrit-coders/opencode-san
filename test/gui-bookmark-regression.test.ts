@@ -2,9 +2,12 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  buildConcatenatedPromptPayload,
   buildDateTree,
   extractMessageMarkdown,
+  extractQueuedUserItems,
   formatDateTime,
+  hasQueuedControlItems,
   isVideoLink,
   matchesBookmarkFilter,
   resolveVlcTarget,
@@ -97,18 +100,79 @@ describe("opencode-san v2.6+ manifest and plugin wiring", () => {
   test("plugin.toml declares contract 1.22, required capabilities, and global stores", () => {
     expect(tomlSrc).toContain('id = "opencode-san"');
     expect(tomlSrc).toContain('contract = "1.22"');
-    expect(tomlSrc).toContain('capabilities = ["server-rpc", "process", "embeds"]');
+    expect(tomlSrc).toContain('capabilities = ["server-rpc", "server-write", "process", "embeds"]');
     expect(tomlSrc).toContain('name = "bookmarks"');
     expect(tomlSrc).toContain('name = "sessionTabs"');
     expect(tomlSrc).toContain('name = "doneSessions"');
     expect(tomlSrc).toContain('name = "explorer"');
   });
 
-  test("init.ts wires Labels, Ctrl+Tab, sidebar explorer, preview refresh, context Copy Markdown, and VLC", () => {
+  test("queued message helpers filter queued user items and concatenate text, files, agents & skills", () => {
+    const raw = {
+      data: [
+        { id: "msg_s", type: "user", delivery: "steer", payload: { text: "steer msg" } },
+        {
+          id: "msg_1",
+          type: "user",
+          delivery: "queue",
+          payload: {
+            text: "First @helper",
+            agents: [{ name: "helper", mention: { start: 6, end: 13, text: "@helper" } }],
+            files: [
+              {
+                data: "AQID",
+                mime: "text/plain",
+                source: { type: "inline" },
+                name: "a.txt",
+              },
+            ],
+          },
+        },
+        {
+          id: "msg_2",
+          type: "user",
+          delivery: "queue",
+          payload: {
+            text: "Second /skill-one",
+            skills: [{ id: "sk_1", name: "skill-one", mention: { start: 7, end: 17, text: "/skill-one" } }],
+            files: [
+              {
+                mime: "text/plain",
+                source: { type: "uri", uri: "file:///tmp/b.txt" },
+                name: "b.txt",
+              },
+            ],
+          },
+        },
+      ],
+    };
+    expect(hasQueuedControlItems(raw)).toBe(false);
+    expect(hasQueuedControlItems({ data: [{ id: "c1", type: "compaction", delivery: "queue" }] })).toBe(true);
+
+    const queued = extractQueuedUserItems(raw);
+    expect(queued.map((i) => i.id)).toEqual(["msg_1", "msg_2"]);
+
+    const merged = buildConcatenatedPromptPayload(queued);
+    expect(merged.text).toBe("First @helper\n\nSecond /skill-one");
+    expect(merged.agents).toEqual([
+      { name: "helper", mention: { start: 6, end: 13, text: "@helper" } },
+    ]);
+    expect(merged.skills).toEqual([
+      { id: "sk_1", mention: { start: 22, end: 32, text: "/skill-one" } },
+    ]);
+    expect(merged.files).toEqual([
+      { uri: "data:text/plain;base64,AQID", source: { type: "inline" }, name: "a.txt" },
+      { uri: "file:///tmp/b.txt", source: { type: "uri", uri: "file:///tmp/b.txt" }, name: "b.txt" },
+    ]);
+  });
+
+  test("init.ts wires Labels, Ctrl+Tab, sidebar explorer, preview refresh, context Copy Markdown, concat queued, and VLC", () => {
     expect(initSrc).toContain("`Labels (${groups.length})`");
     expect(initSrc).toContain('"ctrl+tab", "ctrl+shift+tab"');
     expect(initSrc).toContain('at: "sidebar.section"');
     expect(initSrc).toContain('at: "window.right"');
+    expect(initSrc).toContain('at: "composer.before"');
+    expect(initSrc).toContain("Concat queued (");
     expect(initSrc).toContain('at: "session.panel.end"');
     expect(initSrc).not.toContain('at: "session.message.footer"');
     expect(initSrc).toContain('menu: "session.message"');

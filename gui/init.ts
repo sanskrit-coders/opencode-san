@@ -1,12 +1,15 @@
 import plugin from "@opencode/plugin";
 import ui from "@opencode/ui";
 import {
+  buildConcatenatedPromptPayload,
   buildDateTree,
   colorHex,
   extractMessageMarkdown,
+  extractQueuedUserItems,
   formatDate,
   formatDateTime,
   GROUP_COLORS,
+  hasQueuedControlItems,
   isVideoLink,
   matchesBookmarkFilter,
   nextColor,
@@ -2590,6 +2593,125 @@ export default plugin.defineWindow((ctx) => {
     },
   });
 
+  // --- Queued Message Concatenation (`composer.before`) ---
+
+  let inboxVersion = 0;
+  const concatBusySessions = new Set<string>();
+
+  function bumpInbox(sessionId?: string) {
+    inboxVersion += 1;
+    if (sessionId) {
+      Server.Invalidate(`/api/session/${Server.EncodeUri(sessionId)}/inbox`);
+    } else {
+      Server.Invalidate("/api/session");
+    }
+    redraw();
+  }
+
+  Server.OnEvent("session.inbox.", { server: "*" }).Connect((ev) => {
+    const data = ev.data as { sessionID?: string } | undefined;
+    bumpInbox(data?.sessionID);
+  });
+
+  async function concatenateQueuedMessages(sessionId: string, server?: string) {
+    if (concatBusySessions.has(sessionId)) return;
+    concatBusySessions.add(sessionId);
+    redraw();
+    const opts = server ? { server } : undefined;
+    const inboxPath = `/api/session/${Server.EncodeUri(sessionId)}/inbox`;
+    try {
+      const inboxRes = await Server.RequestAsync<unknown>("GET", inboxPath, undefined, opts);
+      if (!inboxRes.ok) {
+        Toast.Error(
+          "Failed to read queued messages",
+          inboxRes.error || inboxRes.text || `HTTP ${inboxRes.status}`,
+        );
+        return;
+      }
+      if (hasQueuedControlItems(inboxRes.json)) {
+        Toast.Info("Cannot concatenate while queued compaction or move items are pending");
+        return;
+      }
+      const queued = extractQueuedUserItems(inboxRes.json);
+      if (queued.length < 2) {
+        Toast.Info("Fewer than 2 queued messages to concatenate");
+        return;
+      }
+      const payload = buildConcatenatedPromptPayload(queued);
+      const postRes = await Server.RequestAsync<unknown>(
+        "POST",
+        `/api/session/${Server.EncodeUri(sessionId)}/prompt`,
+        {
+          ...payload,
+          delivery: "queue",
+        },
+        opts,
+      );
+      if (!postRes.ok) {
+        const errJson = postRes.json as Record<string, unknown> | undefined;
+        const msg = errJson && typeof errJson.message === "string" ? errJson.message : undefined;
+        Toast.Error(
+          "Failed to enqueue concatenated message",
+          msg || postRes.error || postRes.text || `HTTP ${postRes.status}`,
+        );
+        return;
+      }
+      await Promise.all(
+        queued.map((item) =>
+          Server.RequestAsync<unknown>(
+            "DELETE",
+            `${inboxPath}/${Server.EncodeUri(item.id)}`,
+            undefined,
+            opts,
+          ),
+        ),
+      );
+      Toast.Success(`Concatenated ${queued.length} queued messages`);
+    } catch (err) {
+      Toast.Error(
+        "Failed to concatenate queued messages",
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      concatBusySessions.delete(sessionId);
+      bumpInbox(sessionId);
+    }
+  }
+
+  ctx.AddSlot({
+    id: "concat-queued",
+    at: "composer.before",
+    order: 20,
+    render: (view, props) => {
+      if (props.draft || !props.sessionId) return null;
+      const sid = props.sessionId;
+      const opts = props.server ? { server: props.server } : undefined;
+      const res = Server.Resource<unknown>(
+        `/api/session/${Server.EncodeUri(sid)}/inbox`,
+        `${inboxVersion}:${sid}`,
+        opts,
+      );
+      const queued = extractQueuedUserItems(res.json);
+      if (queued.length < 2 || hasQueuedControlItems(res.json)) return null;
+      const busy = concatBusySessions.has(sid);
+      const version = `${changed.Version()}:${inboxVersion}:${res.generation}:${sid}:${queued.length}:${busy}`;
+      return view.Memo(`concat-queued:${sid}`, version, () =>
+        ui.row({ w: "full", align: "center", justify: "end", gap: 6, px: 4, pb: 4 }, [
+          ui.button({
+            text: `Concat queued (${queued.length})`,
+            icon: "unified",
+            size: "small",
+            variant: "neutral",
+            loading: busy,
+            disabled: busy,
+            help: "Combine all queued user messages into a single queued prompt",
+            onPress: view.Handler(() => void concatenateQueuedMessages(sid, props.server)),
+          }),
+        ]),
+      );
+    },
+  });
+
   // --- Side Preview Panel Refresh Button (`session.panel.end`) ---
 
   ctx.AddSlot({
@@ -2728,6 +2850,23 @@ export default plugin.defineWindow((ctx) => {
     editable: true,
     requiresSession: true,
     run: () => openPromptsDialog(),
+  });
+
+  ctx.AddCommand({
+    id: "concat-queued",
+    title: "Concatenate queued messages",
+    description: "Merge all queued user messages in the active session into one queued prompt",
+    keywords: "queue concatenate merge combine messages prompt",
+    section: "session",
+    requiresSession: true,
+    run: () => {
+      const s = Sessions.Routed();
+      if (!s) {
+        Toast.Info("No active session");
+        return;
+      }
+      void concatenateQueuedMessages(s.id, s.serverId);
+    },
   });
 
   ctx.AddCommand({

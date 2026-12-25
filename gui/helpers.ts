@@ -307,3 +307,152 @@ export function extractMessageMarkdown(payload: unknown, fallbackText = ""): str
   if (typeof obj.text === "string" && obj.text.trim()) return obj.text.trim();
   return fallbackText;
 }
+
+export interface InboxPromptMention {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface InboxFileAttachment {
+  uri?: string;
+  data?: string;
+  mime?: string;
+  source?: { type: string; uri?: string };
+  name?: string;
+  description?: string;
+  mention?: InboxPromptMention;
+}
+
+export interface InboxAgentAttachment {
+  name: string;
+  mention?: InboxPromptMention;
+}
+
+export interface InboxSkillAttachment {
+  id: string;
+  name?: string;
+  text?: string;
+  mention?: InboxPromptMention;
+}
+
+export interface InboxUserItem {
+  readonly id: string;
+  readonly type: "user";
+  readonly delivery: "queue" | "steer";
+  readonly payload: {
+    readonly text: string;
+    readonly files?: readonly InboxFileAttachment[];
+    readonly agents?: readonly InboxAgentAttachment[];
+    readonly skills?: readonly InboxSkillAttachment[];
+    readonly metadata?: Record<string, unknown>;
+  };
+}
+
+export interface InboxRawItem {
+  readonly id?: string;
+  readonly type?: string;
+  readonly delivery?: string;
+  readonly payload?: Record<string, unknown>;
+}
+
+export interface ConcatenatedPromptPayload {
+  text: string;
+  files?: Array<{
+    uri: string;
+    source?: { type: string; uri?: string };
+    name?: string;
+    description?: string;
+    mention?: InboxPromptMention;
+  }>;
+  agents?: InboxAgentAttachment[];
+  skills?: Array<{ id: string; mention?: InboxPromptMention }>;
+}
+
+export function extractInboxList(raw: unknown): InboxRawItem[] {
+  if (Array.isArray(raw)) return raw as InboxRawItem[];
+  if (!raw || typeof raw !== "object") return [];
+  const data = (raw as { data?: unknown }).data;
+  return Array.isArray(data) ? (data as InboxRawItem[]) : [];
+}
+
+export function hasQueuedControlItems(raw: unknown): boolean {
+  return extractInboxList(raw).some(
+    (item) => item && item.delivery === "queue" && item.type !== "user",
+  );
+}
+
+export function extractQueuedUserItems(raw: unknown): InboxUserItem[] {
+  return extractInboxList(raw).filter(
+    (item): item is InboxUserItem =>
+      Boolean(
+        item &&
+          typeof item.id === "string" &&
+          item.type === "user" &&
+          item.delivery === "queue" &&
+          item.payload &&
+          typeof item.payload.text === "string",
+      ),
+  );
+}
+
+export function buildConcatenatedPromptPayload(
+  items: readonly InboxUserItem[],
+): ConcatenatedPromptPayload {
+  const parts: string[] = [];
+  const files: NonNullable<ConcatenatedPromptPayload["files"]> = [];
+  const agents: InboxAgentAttachment[] = [];
+  const skills: NonNullable<ConcatenatedPromptPayload["skills"]> = [];
+
+  let cursor = 0;
+  for (const item of items) {
+    const rawText = item.payload.text ?? "";
+    const hasText = rawText.trim().length > 0;
+    const sep = parts.length > 0 && hasText ? "\n\n" : "";
+    const offset = cursor + sep.length;
+    if (hasText) {
+      parts.push(sep + rawText);
+      cursor += sep.length + rawText.length;
+    }
+
+    const shiftMention = (m?: InboxPromptMention): InboxPromptMention | undefined => {
+      if (!m || typeof m.start !== "number" || typeof m.end !== "number") return undefined;
+      return { start: m.start + offset, end: m.end + offset, text: m.text };
+    };
+
+    for (const f of item.payload.files ?? []) {
+      const uri =
+        f.uri ??
+        (f.source?.type === "uri" && f.source.uri ? f.source.uri : undefined) ??
+        (f.data && f.mime ? `data:${f.mime};base64,${f.data}` : undefined);
+      if (!uri) continue;
+      files.push({
+        uri,
+        ...(f.source ? { source: f.source } : {}),
+        ...(f.name !== undefined ? { name: f.name } : {}),
+        ...(f.description !== undefined ? { description: f.description } : {}),
+        ...(f.mention ? { mention: shiftMention(f.mention) } : {}),
+      });
+    }
+
+    for (const a of item.payload.agents ?? []) {
+      agents.push({
+        name: a.name,
+        ...(a.mention ? { mention: shiftMention(a.mention) } : {}),
+      });
+    }
+
+    for (const s of item.payload.skills ?? []) {
+      skills.push({
+        id: s.id,
+        ...(s.mention ? { mention: shiftMention(s.mention) } : {}),
+      });
+    }
+  }
+
+  const out: ConcatenatedPromptPayload = { text: parts.join("") };
+  if (files.length > 0) out.files = files;
+  if (agents.length > 0) out.agents = agents;
+  if (skills.length > 0) out.skills = skills;
+  return out;
+}

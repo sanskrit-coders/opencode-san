@@ -14,6 +14,7 @@ OpenCode plugin backed by a Rust SQLite FTS5 engine for searching, organizing, l
   - **Chrome-style Labels (`Ctrl+Shift+B`):** Filter labels by words in title (`Title only` / `Title + sessions`), reverse-chronological ordering with date/time on labels and sessions, and right-click **Add to label** on explorer rows, sidebar sessions, and messages.
   - **Copy Markdown** in message right-click menus (`session.message`).
   - **Open video links in VLC** (`AddLinkHandler` + `Process.Spawn` for local `.mp4`/`.mkv`/etc. and streaming URLs, plus command `Open video path or URL in VLC`).
+  - **Concatenate queued messages:** `Concat queued (N)` button above the composer (`composer.before`) when 2+ user messages are queued (plus Command Palette action `Concatenate queued messages`), preserving file/agent/skill attachments.
   - **Force refresh preview** button in the side preview panel (`session.panel.end`) and prompt inspector (`Alt+I`).
 
 ## Build & Test
