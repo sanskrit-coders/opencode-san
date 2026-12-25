@@ -1332,70 +1332,103 @@ export default plugin.defineWindow((ctx) => {
       let bodyNode: UiNode;
       if (ctrl.viewMode === "sessions") {
         const curDir = Sessions.Routed()?.directory;
-        const toolbar = ui.col({ w: "full", gap: 6 }, [
-          ui.row({ w: "full", align: "center", gap: 6, wrap: true }, [
-            ui.field({
-              editor: ctrl.searchEditor,
-              grow: 1,
-              minW: 140,
-              size: "small",
-              icon: "magnifying-glass",
-              clearable: true,
-              placeholder: compact
-                ? "Search titles & prompts…"
-                : "Search titles, prompts, folder, or ses_... ID",
-            }),
-            !compact
-              ? ui.button({
-                  text: ctrl.llmInfo ? "Clear LLM" : "Find unfinished (LLM)",
-                  icon: "brain",
-                  size: "small",
-                  variant: ctrl.llmInfo ? "contrast" : "neutral",
-                  loading: ctrl.llmLoading,
-                  onPress: view.Handler(async () => {
-                    if (ctrl.llmInfo) {
-                      ctrl.llmInfo = null;
-                      await ctrl.runSearch(false);
-                    } else {
-                      await ctrl.findUnfinishedLlm();
-                    }
-                  }),
-                })
-              : null,
-            ui.button({
-              text:
+        const searchField = ui.field({
+          editor: ctrl.searchEditor,
+          w: compact ? "full" : undefined,
+          grow: compact ? undefined : 1,
+          minW: compact ? undefined : 140,
+          size: "small",
+          icon: "magnifying-glass",
+          clearable: true,
+          placeholder: compact
+            ? "Search titles & prompts…"
+            : "Search titles, prompts, folder, or ses_... ID",
+          onSubmit: view.Handler(() => {
+            void ctrl.runSearch(false);
+          }),
+        });
+        const filterControls = [
+          !compact
+            ? ui.button({
+                text: ctrl.llmInfo ? "Clear LLM" : "Find unfinished (LLM)",
+                icon: "brain",
+                size: "small",
+                variant: ctrl.llmInfo ? "contrast" : "neutral",
+                loading: ctrl.llmLoading,
+                onPress: view.Handler(async () => {
+                  if (ctrl.llmInfo) {
+                    ctrl.llmInfo = null;
+                    await ctrl.runSearch(false);
+                  } else {
+                    await ctrl.findUnfinishedLlm();
+                  }
+                }),
+              })
+            : null,
+          ui.button({
+            text:
+              ctrl.statusFilter === "tbc"
+                ? "TBC"
+                : ctrl.statusFilter === "done"
+                  ? "Done"
+                  : "All",
+            icon: "checklist",
+            size: "small",
+            variant: ctrl.statusFilter === "tbc" ? "contrast" : "neutral",
+            onPress: view.Handler(() => {
+              ctrl.statusFilter =
                 ctrl.statusFilter === "tbc"
-                  ? "TBC"
-                  : ctrl.statusFilter === "done"
-                    ? "Done"
-                    : "All",
-              icon: "checklist",
-              size: "small",
-              variant: ctrl.statusFilter === "tbc" ? "contrast" : "neutral",
-              onPress: view.Handler(() => {
-                ctrl.statusFilter =
-                  ctrl.statusFilter === "tbc"
-                    ? "all"
-                    : ctrl.statusFilter === "all"
-                      ? "done"
-                      : "tbc";
-                void ctrl.runSearch(false);
-              }),
+                  ? "all"
+                  : ctrl.statusFilter === "all"
+                    ? "done"
+                    : "tbc";
+              void ctrl.runSearch(false);
             }),
-            curDir
-              ? ui.button({
-                  text: ctrl.scopeCurrentDir ? "Folder" : "All dirs",
-                  icon: "folder",
-                  size: "small",
-                  variant: ctrl.scopeCurrentDir ? "contrast" : "neutral",
-                  onPress: view.Handler(() => {
-                    ctrl.scopeCurrentDir = !ctrl.scopeCurrentDir;
-                    void ctrl.runSearch(false);
-                  }),
-                })
-              : null,
-            !compact
-              ? ui.button({
+          }),
+          curDir
+            ? ui.button({
+                text: ctrl.scopeCurrentDir ? "Folder" : "All dirs",
+                icon: "folder",
+                size: "small",
+                variant: ctrl.scopeCurrentDir ? "contrast" : "neutral",
+                onPress: view.Handler(() => {
+                  ctrl.scopeCurrentDir = !ctrl.scopeCurrentDir;
+                  void ctrl.runSearch(false);
+                }),
+              })
+            : null,
+          ui.iconButton({
+            icon: ctrl.allMode === "expanded" ? "collapse" : "expand",
+            help: ctrl.allMode === "expanded" ? "Collapse all" : "Expand all",
+            size: "small",
+            variant: "ghost",
+            onPress: view.Handler(() => {
+              ctrl.toggles = {};
+              ctrl.allMode = ctrl.allMode === "expanded" ? "collapsed" : "expanded";
+              redraw();
+            }),
+          }),
+          ui.iconButton({
+            icon: "refresh",
+            help: "Force refresh index",
+            size: "small",
+            variant: "ghost",
+            disabled: ctrl.refreshing,
+            onPress: view.Handler(() => void ctrl.runSearch(true)),
+          }),
+        ];
+        const toolbar = ui.col({ w: "full", gap: 6 }, [
+          compact
+            ? ui.col({ w: "full", gap: 6 }, [
+                searchField,
+                ui.row({ w: "full", align: "center", gap: 6, wrap: true }, filterControls),
+              ])
+            : ui.row({ w: "full", align: "center", gap: 6, wrap: true }, [
+                searchField,
+                filterControls[0],
+                filterControls[1],
+                filterControls[2],
+                ui.button({
                   text: ctrl.includeArchived ? "Arch: on" : "Arch: off",
                   icon: "archive",
                   size: "small",
@@ -1404,28 +1437,10 @@ export default plugin.defineWindow((ctx) => {
                     ctrl.includeArchived = !ctrl.includeArchived;
                     void ctrl.runSearch(false);
                   }),
-                })
-              : null,
-            ui.iconButton({
-              icon: ctrl.allMode === "expanded" ? "collapse" : "expand",
-              help: ctrl.allMode === "expanded" ? "Collapse all" : "Expand all",
-              size: "small",
-              variant: "ghost",
-              onPress: view.Handler(() => {
-                ctrl.toggles = {};
-                ctrl.allMode = ctrl.allMode === "expanded" ? "collapsed" : "expanded";
-                redraw();
-              }),
-            }),
-            ui.iconButton({
-              icon: "refresh",
-              help: "Force refresh index",
-              size: "small",
-              variant: "ghost",
-              disabled: ctrl.refreshing,
-              onPress: view.Handler(() => void ctrl.runSearch(true)),
-            }),
-          ]),
+                }),
+                filterControls[3],
+                filterControls[4],
+              ]),
           ctrl.checkedIds.size > 0
             ? ui.frame(
                 {
@@ -2655,17 +2670,17 @@ export default plugin.defineWindow((ctx) => {
         task.defer(() => redraw());
       }
       const open = explorerStore.Get().open;
-      const version = `${changed.Version()}:${explorerStore.Version()}:${sidebarCtrl.refreshing}`;
-      return view.Memo("sidebar-hdr", version, () =>
-        ui.col({ w: "full", gap: 6, px: 8, py: 4 }, [
+      const hdrVersion = `${changed.Version()}:${explorerStore.Version()}:${sidebarCtrl.refreshing}:${open}`;
+      return ui.col({ w: "full", gap: 6, px: 8, py: 4 }, [
+        view.Memo("sidebar-hdr", hdrVersion, () =>
           renderExplorerHeader(view, open, "chevron-down"),
-          open
-            ? ui.col({ w: "full", h: 360, minH: 220, maxH: 480 }, [
-                renderExplorerBody(view, sidebarCtrl, true),
-              ])
-            : null,
-        ]),
-      );
+        ),
+        open
+          ? ui.col({ w: "full", h: 360, minH: 220, maxH: 480 }, [
+              renderExplorerBody(view, sidebarCtrl, true),
+            ])
+          : null,
+      ]);
     },
   });
 
@@ -2680,57 +2695,60 @@ export default plugin.defineWindow((ctx) => {
       const maxAvailW = props.width && props.width > 600 ? props.width - 360 : 420;
       const width = Math.min(480, maxAvailW, Math.max(260, st.width || 320));
       const topOffset = 44;
-      const version = `${changed.Version()}:${explorerStore.Version()}:${sidebarCtrl.refreshing}:${sidebarActive}:${Math.round(props.width ?? 0)}:${Math.round(props.height ?? 0)}`;
-      return view.Memo("left-explorer", version, () =>
-        open
-          ? ui.frame(
-              {
-                pin: { left: 0, top: topOffset, bottom: 0 },
-                w: width,
-                direction: "col",
-                gap: 6,
-                pad: 8,
-                fill: "bg-weak",
-                border: "border-weak",
-                borderSides: [0, 1, 0, 0],
-                shadow: "raised",
-                clip: true,
-              },
-              [
-                renderExplorerHeader(view, true, "chevron-left"),
-                ui.col({ w: "full", h: "full", grow: 1, shrink: true, minH: 0 }, [
-                  renderExplorerBody(view, sidebarCtrl, true),
-                ]),
-              ],
-            )
-          : ui.frame(
-              {
-                pin: { left: 0, top: 96 },
-                w: 28,
-                h: 36,
-                direction: "col",
-                align: "center",
-                justify: "center",
-                corners: [0, 8, 8, 0],
-                fill: "bg-weak",
-                border: "border-weak",
-                borderWidth: 1,
-                shadow: "raised",
-              },
-              [
-                ui.iconButton({
-                  icon: "chevron-right",
-                  help: "Expand Session Explorer (Ctrl+Shift+E)",
-                  size: "small",
-                  variant: "ghost",
-                  onPress: view.Handler(() => {
-                    const cur = explorerStore.Get();
-                    explorerStore.Set({ ...cur, open: true });
-                    redraw();
-                  }),
+      const hdrVersion = `${changed.Version()}:${explorerStore.Version()}:${sidebarCtrl.refreshing}:${sidebarActive}:${open}`;
+      if (!open) {
+        return view.Memo("left-explorer-closed", hdrVersion, () =>
+          ui.frame(
+            {
+              pin: { left: 0, top: 96 },
+              w: 28,
+              h: 36,
+              direction: "col",
+              align: "center",
+              justify: "center",
+              corners: [0, 8, 8, 0],
+              fill: "bg-weak",
+              border: "border-weak",
+              borderWidth: 1,
+              shadow: "raised",
+            },
+            [
+              ui.iconButton({
+                icon: "chevron-right",
+                help: "Expand Session Explorer (Ctrl+Shift+E)",
+                size: "small",
+                variant: "ghost",
+                onPress: view.Handler(() => {
+                  const cur = explorerStore.Get();
+                  explorerStore.Set({ ...cur, open: true });
+                  redraw();
                 }),
-              ],
-            ),
+              }),
+            ],
+          ),
+        );
+      }
+      return ui.frame(
+        {
+          pin: { left: 0, top: topOffset, bottom: 0 },
+          w: width,
+          direction: "col",
+          gap: 6,
+          pad: 8,
+          fill: "bg-weak",
+          border: "border-weak",
+          borderSides: [0, 1, 0, 0],
+          shadow: "raised",
+          clip: true,
+        },
+        [
+          view.Memo("left-explorer-hdr", hdrVersion, () =>
+            renderExplorerHeader(view, true, "chevron-left"),
+          ),
+          ui.col({ w: "full", h: "full", grow: 1, shrink: true, minH: 0 }, [
+            renderExplorerBody(view, sidebarCtrl, true),
+          ]),
+        ],
       );
     },
   });
