@@ -5,7 +5,7 @@ version = "0.2.0"
 contract = "1.22"
 description = "Full-text session & prompt search, YY/MM/DD session explorer, Done/TBC tracking, labels, Copy Markdown, and Open in VLC"
 entry = "init.ts"
-capabilities = ["server-rpc", "process"]
+capabilities = ["server-rpc", "process", "embeds"]
 
 [[stores]]
 name = "sessionTabs"
