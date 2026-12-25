@@ -119,5 +119,8 @@ describe("opencode-san v2.6+ manifest and plugin wiring", () => {
     expect(initSrc).toContain('status === "waiting-question"');
     expect(initSrc).toContain('status === "waiting-permission"');
     expect(initSrc).toContain("Sessions.Changed.Connect(");
+    expect(initSrc).toContain('"opencode-san.session-search"');
+    expect(initSrc).toContain('"output" in body');
+    expect(initSrc).toContain("Server.Connected.Connect(");
   });
 });

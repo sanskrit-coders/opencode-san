@@ -553,6 +553,29 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
+  async function callRpc<T>(method: string, input: Record<string, unknown>): Promise<T> {
+    const cleanInput: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(input)) {
+      if (v !== undefined) cleanInput[k] = v;
+    }
+    const res = await Server.RpcAsync<unknown>(
+      "opencode-san.session-search",
+      method,
+      cleanInput,
+    );
+    if (!res.ok) {
+      const errJson = res.json as Record<string, unknown> | undefined;
+      const errMsg =
+        errJson && typeof errJson.message === "string" ? errJson.message : undefined;
+      throw new Error(errMsg || res.error || res.text || `RPC ${method} failed (${res.status})`);
+    }
+    const body = res.json as Record<string, unknown> | undefined;
+    if (body && typeof body === "object" && "output" in body) {
+      return body.output as T;
+    }
+    return body as T;
+  }
+
   // --- Shared Search State (used by both Dialog and Sidebar Explorer) ---
 
   interface ExplorerController {
@@ -636,7 +659,7 @@ export default plugin.defineWindow((ctx) => {
         redraw();
         try {
           if (forceSync) {
-            await Server.RpcAsync("opencode-san", "refresh", {});
+            await callRpc("refresh", {});
           }
           const dir = Sessions.Routed()?.directory;
           const doneList = doneStore.Get().ids;
@@ -647,7 +670,7 @@ export default plugin.defineWindow((ctx) => {
               : undefined;
           const excludeIds =
             !ctrl.llmInfo && ctrl.statusFilter === "tbc" ? doneList : undefined;
-          const res = await Server.RpcAsync<SearchSessionsOutput>("opencode-san", "search", {
+          const data = await callRpc<SearchSessionsOutput>("search", {
             query: searchEditor.Text(),
             directory: ctrl.scopeCurrentDir && dir ? dir : undefined,
             includeArchived: ctrl.includeArchived,
@@ -657,17 +680,13 @@ export default plugin.defineWindow((ctx) => {
             offset: 0,
           });
           if (seq !== searchSeq) return;
-          if (!res.ok || !res.json) {
-            ctrl.error = res.error || "Search failed";
-          } else {
-            ctrl.items = res.json.items;
-            ctrl.total = res.json.total;
-            if (
-              !ctrl.selectedSessionId ||
-              !ctrl.items.some((i) => i.sessionId === ctrl.selectedSessionId)
-            ) {
-              ctrl.selectedSessionId = ctrl.items[0]?.sessionId ?? null;
-            }
+          ctrl.items = data?.items ?? [];
+          ctrl.total = data?.total ?? 0;
+          if (
+            !ctrl.selectedSessionId ||
+            !ctrl.items.some((i) => i.sessionId === ctrl.selectedSessionId)
+          ) {
+            ctrl.selectedSessionId = ctrl.items[0]?.sessionId ?? null;
           }
         } catch (err) {
           if (seq === searchSeq) {
@@ -692,13 +711,13 @@ export default plugin.defineWindow((ctx) => {
         redraw();
         try {
           if (forceSync) {
-            await Server.RpcAsync("opencode-san", "refresh", {});
+            await callRpc("refresh", {});
           }
-          const res = await Server.RpcAsync<SessionPromptsOutput>("opencode-san", "prompts", {
+          const data = await callRpc<SessionPromptsOutput>("prompts", {
             sessionId: ctrl.selectedSessionId,
           });
           if (seq !== promptSeq) return;
-          ctrl.prompts = res.ok && res.json ? res.json.prompts : [];
+          ctrl.prompts = data?.prompts ?? [];
         } catch (err) {
           if (seq === promptSeq) {
             ctrl.prompts = [];
@@ -717,31 +736,23 @@ export default plugin.defineWindow((ctx) => {
         redraw();
         try {
           const dir = Sessions.Routed()?.directory;
-          const res = await Server.RpcAsync<FindUnfinishedOutput>(
-            "opencode-san",
-            "findUnfinished",
-            {
-              excludeSessionIds: doneStore.Get().ids,
-              directory: ctrl.scopeCurrentDir && dir ? dir : undefined,
-              includeArchived: ctrl.includeArchived,
-              limit: 120,
-            },
-          );
-          if (!res.ok || !res.json) {
-            ctrl.error = res.error || "LLM unfinished check failed";
-          } else {
-            const reasons = new Map<string, string>();
-            for (const m of res.json.matches) {
-              reasons.set(m.sessionId, m.reason);
-            }
-            ctrl.llmInfo = {
-              scanned: res.json.scanned,
-              model: res.json.model,
-              reasons,
-            };
-            ctrl.viewMode = "sessions";
-            await ctrl.runSearch(false);
+          const data = await callRpc<FindUnfinishedOutput>("findUnfinished", {
+            excludeSessionIds: doneStore.Get().ids,
+            directory: ctrl.scopeCurrentDir && dir ? dir : undefined,
+            includeArchived: ctrl.includeArchived,
+            limit: 120,
+          });
+          const reasons = new Map<string, string>();
+          for (const m of data?.matches ?? []) {
+            reasons.set(m.sessionId, m.reason);
           }
+          ctrl.llmInfo = {
+            scanned: data?.scanned ?? 0,
+            model: data?.model ?? "",
+            reasons,
+          };
+          ctrl.viewMode = "sessions";
+          await ctrl.runSearch(false);
         } catch (err) {
           ctrl.error = err instanceof Error ? err.message : String(err);
         } finally {
@@ -979,7 +990,12 @@ export default plugin.defineWindow((ctx) => {
     return null;
   }
 
-  // Initial load for sidebar explorer
+  // Initial load for sidebar explorer + retry once server connects
+  Server.Connected.Connect((up) => {
+    if (up && (sidebarCtrl.error || (sidebarCtrl.items.length === 0 && !sidebarCtrl.loading))) {
+      void sidebarCtrl.runSearch(false);
+    }
+  });
   task.spawn(async () => {
     await sidebarCtrl.runSearch(false);
     revealFocusedInSidebar(true);
@@ -2262,16 +2278,12 @@ export default plugin.defineWindow((ctx) => {
     redraw();
     try {
       if (forceSync) {
-        await Server.RpcAsync("opencode-san", "refresh", {});
+        await callRpc("refresh", {});
       }
-      const res = await Server.RpcAsync<SessionPromptsOutput>("opencode-san", "prompts", {
+      const data = await callRpc<SessionPromptsOutput>("prompts", {
         sessionId,
       });
-      if (!res.ok || !res.json) {
-        promptsState.error = res.error || "Failed to load prompts";
-      } else {
-        promptsState.prompts = res.json.prompts;
-      }
+      promptsState.prompts = data?.prompts ?? [];
     } catch (err) {
       promptsState.error = err instanceof Error ? err.message : String(err);
     } finally {
