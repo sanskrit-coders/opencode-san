@@ -1,6 +1,6 @@
-# opencode-san
+# Opencode-San
 
-OpenCode plugin backed by a Rust SQLite FTS5 engine for searching, organizing, labeling, and reopening sessions across restarts — without forking OpenCode.
+OpenCode v2.6+ plugin backed by a Rust SQLite FTS5 engine for searching, organizing, labeling, and reopening sessions across restarts — without forking OpenCode.
 
 ## Features
 
@@ -10,12 +10,35 @@ OpenCode plugin backed by a Rust SQLite FTS5 engine for searching, organizing, l
   - Captures the **last model used** (`providerID/modelID#variant`) for each session.
 - **Desktop GUI (`./gui-experimental` → `gui/plugin.toml`, OpenCode v2.6+ Psychoscript / Rune):**
   - **Auto-restore open sessions** across GUI starts/restarts via `Store.Value`.
-  - **Collapsible `YY/MM/DD` Session Explorer** in the left sidebar (`Ctrl+Shift+E`) and full dialog (`Ctrl+Shift+K`, `Ctrl+Tab` / `Ctrl+Shift+Tab` across `Sessions`, `Open`, and `Labels`), with auto-reveal of the active routed session, Done/TBC tracking, and LLM unfinished detection.
+  - **Collapsible `YY/MM/DD` Session Explorer** on the left edge (`Ctrl+Shift+E`, works in both Top Tabs and Side Tabs layouts) and full dialog (`Ctrl+Shift+K`, `Ctrl+Tab` / `Ctrl+Shift+Tab` across `Sessions`, `Open`, and `Labels`), with auto-reveal of the active routed session, Done/TBC tracking, live session status & background shell/job indicators, and LLM unfinished detection.
   - **Chrome-style Labels (`Ctrl+Shift+B`):** Filter labels by words in title (`Title only` / `Title + sessions`), reverse-chronological ordering with date/time on labels and sessions, and right-click **Add to label** on explorer rows, sidebar sessions, and messages.
   - **Copy Markdown** in message right-click menus (`session.message`).
   - **Open video links in VLC** (`AddLinkHandler` + `Process.Spawn` for local `.mp4`/`.mkv`/etc. and streaming URLs, plus command `Open video path or URL in VLC`).
   - **Concatenate queued messages:** `Concat queued (N)` button above the composer (`composer.before`) when 2+ user messages are queued (plus Command Palette action `Concatenate queued messages`), preserving file/agent/skill attachments.
   - **Force refresh preview** button in the side preview panel (`session.panel.end`) and prompt inspector (`Alt+I`).
+
+## Requirements
+
+- **OpenCode v2.6+** (tested on `2.6.7`)
+- **Rust (`cargo`)** to compile `rust/opencode-san-core` (built automatically during install / first run)
+
+## Install
+
+Install directly from GitHub via the OpenCode CLI:
+
+```sh
+opencode plugin add github:sanskrit-coders/opencode-san
+```
+
+Or clone locally, build, and reference the local directory in `~/.config/opencode/opencode.jsonc`:
+
+```jsonc
+{
+  "plugins": [
+    "/path/to/opencode-san"
+  ]
+}
+```
 
 ## Build & Test
 
@@ -25,16 +48,4 @@ cargo build --release -j2 --manifest-path rust/Cargo.toml
 bun install
 bun run typecheck
 bun test
-```
-
-## Install in global OpenCode config
-
-Add this directory path to `"plugins"` in `~/.config/opencode/opencode.jsonc`:
-
-```jsonc
-{
-  "plugins": [
-    "/home/vvasuki/gitland/sanskrit-coders/opencode-san"
-  ]
-}
 ```

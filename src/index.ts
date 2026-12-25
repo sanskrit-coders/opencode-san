@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Plugin } from "@opencode/plugin";
@@ -14,7 +15,14 @@ import {
 } from "./rpc.js";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const RUST_BIN = path.join(PLUGIN_ROOT, "rust", "target", "release", "opencode-san-core");
+const RUST_BIN = path.join(
+  PLUGIN_ROOT,
+  "rust",
+  "target",
+  "release",
+  process.platform === "win32" ? "opencode-san-core.exe" : "opencode-san-core",
+);
+const RUST_MANIFEST = path.join(PLUGIN_ROOT, "rust", "Cargo.toml");
 
 interface CandidateSessionSummary {
   readonly sessionId: string;
@@ -32,9 +40,36 @@ interface CandidateSessionSummary {
 
 let dirty = true;
 let queue: Promise<unknown> = Promise.resolve();
+let buildPromise: Promise<void> | null = null;
+
+async function ensureCoreBuilt(): Promise<void> {
+  if (fs.existsSync(RUST_BIN)) return;
+  if (!buildPromise) {
+    buildPromise = (async () => {
+      const proc = Bun.spawn(
+        ["cargo", "build", "--release", "-j2", "--manifest-path", RUST_MANIFEST],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]);
+      if (code !== 0 || !fs.existsSync(RUST_BIN)) {
+        throw new Error(
+          `Failed to build opencode-san-core (requires Rust/cargo): ${stderr.trim() || stdout.trim() || `exit ${code}`}`,
+        );
+      }
+    })().finally(() => {
+      buildPromise = null;
+    });
+  }
+  return buildPromise;
+}
 
 async function runCore<T>(args: string[], stdinJson?: unknown, signal?: AbortSignal): Promise<T> {
   const exec = async (): Promise<T> => {
+    await ensureCoreBuilt();
     const proc = Bun.spawn([RUST_BIN, ...args], {
       stdin: stdinJson !== undefined ? new TextEncoder().encode(JSON.stringify(stdinJson)) : "ignore",
       stdout: "pipe",

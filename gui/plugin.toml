@@ -1,6 +1,6 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "opencode-san"
-name = "Session Explorer & Labels"
+name = "Opencode-San"
 version = "0.2.0"
 contract = "1.22"
 description = "Full-text session & prompt search, YY/MM/DD session explorer, Done/TBC tracking, labels, queued-message concatenation, Copy Markdown, and Open in VLC"

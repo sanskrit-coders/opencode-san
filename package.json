@@ -1,7 +1,19 @@
 {
   "name": "opencode-san",
   "version": "0.2.0",
-  "description": "OpenCode plugin for full-text searching and browsing all past sessions and user prompts",
+  "description": "Opencode-San: OpenCode v2.6+ plugin for full-text session/prompt search, collapsible YY/MM/DD Session Explorer, labels, live background job status, and queued-message concatenation",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sanskrit-coders/opencode-san.git"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "session-search",
+    "fts5",
+    "labels"
+  ],
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -10,9 +22,15 @@
   },
   "files": [
     "src",
-    "gui"
+    "gui",
+    "rust/Cargo.toml",
+    "rust/Cargo.lock",
+    "rust/src",
+    "LICENSE",
+    "README.md"
   ],
   "scripts": {
+    "postinstall": "cargo build --release -j2 --manifest-path rust/Cargo.toml || true",
     "typecheck": "tsc --noEmit && tsc -p gui/tsconfig.json",
     "test": "bun test"
   },

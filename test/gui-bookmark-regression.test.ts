@@ -103,6 +103,7 @@ describe("opencode-san v2.6+ Psychoscript GUI helpers", () => {
 describe("opencode-san v2.6+ manifest and plugin wiring", () => {
   test("plugin.toml declares contract 1.22, required capabilities, and global stores", () => {
     expect(tomlSrc).toContain('id = "opencode-san"');
+    expect(tomlSrc).toContain('name = "Opencode-San"');
     expect(tomlSrc).toContain('contract = "1.22"');
     expect(tomlSrc).toContain('capabilities = ["server-rpc", "server-write", "process", "embeds"]');
     expect(tomlSrc).toContain('name = "bookmarks"');
