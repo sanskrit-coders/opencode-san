@@ -7,6 +7,8 @@ import {
   colorHex,
   extractMessageMarkdown,
   extractQueuedUserItems,
+  extractVideoTargetsFromMessage,
+  extractVideoTargetsFromText,
   formatDate,
   formatDateTime,
   GROUP_COLORS,
@@ -385,11 +387,22 @@ export default plugin.defineWindow((ctx) => {
 
   // --- Shared VLC launcher ---
 
+  function inferHomeDir(dir?: string): string | undefined {
+    const candidates = [App.LogsDir(), dir, Sessions.Routed()?.directory];
+    for (const c of candidates) {
+      if (!c) continue;
+      const m = c.match(/^(\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)/);
+      if (m) return m[1];
+    }
+    return undefined;
+  }
+
   function launchVlc(rawHref: string, baseDir?: string) {
     const dir = baseDir || Sessions.Routed()?.directory;
-    const resolved = resolveVlcTarget(rawHref, dir);
+    const resolved = resolveVlcTarget(rawHref, dir, inferHomeDir(dir));
     const program = App.Platform === "macos" ? "open" : "vlc";
     const args = App.Platform === "macos" ? ["-a", "VLC", resolved] : [resolved];
+    Toast.Info("Opening in VLC", resolved);
     const proc = Process.Spawn({
       program,
       args,
@@ -401,6 +414,124 @@ export default plugin.defineWindow((ctx) => {
         Toast.Error("Failed to open in VLC", exit.error || `vlc exited with code ${exit.code}`);
       }
     });
+  }
+
+  let vlcPickerState: { targets: string[]; dir?: string } = { targets: [] };
+
+  ctx.AddDialog({
+    id: "vlc-picker",
+    title: "Open video in VLC",
+    size: "normal",
+    render: (view) =>
+      ui.col({ w: "full", pad: 12, gap: 8 }, [
+        ui.dialogHeader({
+          title: "Choose video to open in VLC",
+          description: `${vlcPickerState.targets.length} video links/paths found in this message.`,
+        }),
+        ui.col(
+          { w: "full", gap: 6, maxH: 360, scrollY: true },
+          vlcPickerState.targets.map((target) =>
+            ui.frame(
+              {
+                w: "full",
+                direction: "row",
+                align: "center",
+                justify: "between",
+                gap: 8,
+                pad: 8,
+                radius: 6,
+                fill: "surface-1",
+                border: "border-weak",
+                borderWidth: 1,
+              },
+              [
+                ui.text(target, {
+                  mono: true,
+                  size: 12,
+                  truncate: true,
+                  grow: 1,
+                  shrink: true,
+                }),
+                ui.row({ align: "center", gap: 4 }, [
+                  ui.button({
+                    text: "VLC",
+                    icon: "outline-video",
+                    size: "small",
+                    variant: "contrast",
+                    onPress: view.Handler(() => {
+                      Dialog.Close();
+                      launchVlc(target, vlcPickerState.dir);
+                    }),
+                  }),
+                  ui.iconButton({
+                    icon: "copy",
+                    help: "Copy link",
+                    size: "small",
+                    variant: "ghost",
+                    onPress: view.Handler(() => {
+                      System.CopyText(target);
+                      Toast.Success("Copied video link");
+                    }),
+                  }),
+                ]),
+              ],
+            ),
+          ),
+        ),
+        ui.row({ w: "full", justify: "end" }, [
+          ui.button({
+            text: "Close",
+            icon: "close",
+            size: "small",
+            variant: "neutral",
+            onPress: view.Handler(() => Dialog.Close()),
+          }),
+        ]),
+      ]),
+  });
+
+  async function resolveMessageVideoTargets(
+    sessionId: string | undefined,
+    messageId: string | undefined,
+    fallbackText: string,
+  ): Promise<string[]> {
+    const quick = extractVideoTargetsFromText(fallbackText);
+    if (quick.length > 0) return quick;
+    if (sessionId && messageId) {
+      const res = await Server.RequestAsync<unknown>(
+        "GET",
+        `/api/session/${Server.EncodeUri(sessionId)}/message/${Server.EncodeUri(messageId)}`,
+      );
+      if (res.ok) {
+        const fromMsg = extractVideoTargetsFromMessage(res.json, fallbackText);
+        if (fromMsg.length > 0) return fromMsg;
+      }
+    }
+    return [];
+  }
+
+  async function openMessageVideoInVlc(
+    sessionId: string | undefined,
+    messageId: string | undefined,
+    fallbackText: string,
+  ) {
+    const dir = (sessionId ? Sessions.Get(sessionId)?.directory : undefined) ?? Sessions.Routed()?.directory;
+    const targets = await resolveMessageVideoTargets(sessionId, messageId, fallbackText);
+    if (targets.length === 1) {
+      launchVlc(targets[0], dir);
+      return;
+    }
+    if (targets.length > 1) {
+      vlcPickerState = { targets, dir };
+      Dialog.Open("vlc-picker", {});
+      return;
+    }
+    const val = await Dialog.PromptAsync({
+      title: "Open video in VLC",
+      placeholder: "/path/to/video.mp4 or https://...",
+      confirmLabel: "Open in VLC",
+    });
+    if (val && val.trim()) launchVlc(val.trim(), dir);
   }
 
   // --- Shared Copy Markdown helper for messages ---
@@ -597,6 +728,8 @@ export default plugin.defineWindow((ctx) => {
     limit: number;
     items: SessionSearchItem[];
     total: number;
+    indexedSessions: number;
+    indexedPrompts: number;
     loading: boolean;
     refreshing: boolean;
     llmLoading: boolean;
@@ -641,6 +774,8 @@ export default plugin.defineWindow((ctx) => {
       limit: 500,
       items: [],
       total: 0,
+      indexedSessions: 0,
+      indexedPrompts: 0,
       loading: false,
       refreshing: false,
       llmLoading: false,
@@ -689,6 +824,8 @@ export default plugin.defineWindow((ctx) => {
           if (seq !== searchSeq) return;
           ctrl.items = data?.items ?? [];
           ctrl.total = data?.total ?? 0;
+          ctrl.indexedSessions = data?.indexedSessions ?? ctrl.indexedSessions;
+          ctrl.indexedPrompts = data?.indexedPrompts ?? ctrl.indexedPrompts;
           if (
             !ctrl.selectedSessionId ||
             !ctrl.items.some((i) => i.sessionId === ctrl.selectedSessionId)
@@ -1503,6 +1640,17 @@ export default plugin.defineWindow((ctx) => {
                     }),
                   }),
                   ui.button({
+                    text: "TBC",
+                    icon: "clock",
+                    size: "small",
+                    variant: "ghost",
+                    onPress: view.Handler(() => {
+                      markSessionsDone([...ctrl.checkedIds], false);
+                      ctrl.checkedIds = new Set<string>();
+                      void ctrl.runSearch(false);
+                    }),
+                  }),
+                  ui.button({
                     text: "Clear",
                     icon: "close-small",
                     size: "small",
@@ -1515,6 +1663,33 @@ export default plugin.defineWindow((ctx) => {
                 ],
               )
             : null,
+          ui.row({ w: "full", align: "center", justify: "between", gap: 6 }, [
+            ui.text(
+              ctrl.loading && ctrl.items.length === 0
+                ? "Indexing…"
+                : compact
+                  ? `${ctrl.items.length}/${ctrl.total} · ${ctrl.indexedPrompts}p · ${doneSet().size} done`
+                  : `Showing ${ctrl.items.length} of ${ctrl.total} (${ctrl.indexedSessions} sessions · ${ctrl.indexedPrompts} prompts · ${doneSet().size} done)`,
+              { size: 11, color: "text-faint", truncate: true, shrink: true },
+            ),
+            ctrl.items.length > 0
+              ? ui.button({
+                  text: ctrl.items.every((i) => ctrl.checkedIds.has(i.sessionId))
+                    ? "None"
+                    : "Select all",
+                  icon: "checklist",
+                  size: "small",
+                  variant: "ghost",
+                  onPress: view.Handler(() => {
+                    const allChecked = ctrl.items.every((i) => ctrl.checkedIds.has(i.sessionId));
+                    ctrl.checkedIds = allChecked
+                      ? new Set<string>()
+                      : new Set(ctrl.items.map((i) => i.sessionId));
+                    redraw();
+                  }),
+                })
+              : null,
+          ]),
         ]);
 
         const listArea =
@@ -1894,6 +2069,28 @@ export default plugin.defineWindow((ctx) => {
                       for (const e of openTabsEntries) {
                         if (ctrl.checkedIds.has(e.session.id)) Tabs.Close(e.tabId);
                       }
+                      ctrl.checkedIds = new Set<string>();
+                      redraw();
+                    }),
+                  }),
+                  ui.button({
+                    text: "Done",
+                    icon: "circle-check",
+                    size: "small",
+                    variant: "ghost",
+                    onPress: view.Handler(() => {
+                      markSessionsDone([...ctrl.checkedIds], true);
+                      ctrl.checkedIds = new Set<string>();
+                      redraw();
+                    }),
+                  }),
+                  ui.button({
+                    text: "TBC",
+                    icon: "clock",
+                    size: "small",
+                    variant: "ghost",
+                    onPress: view.Handler(() => {
+                      markSessionsDone([...ctrl.checkedIds], false);
                       ctrl.checkedIds = new Set<string>();
                       redraw();
                     }),
@@ -2362,13 +2559,138 @@ export default plugin.defineWindow((ctx) => {
           direction: "col",
           pad: 12,
           gap: 8,
-          keys: ["ctrl+tab", "ctrl+shift+tab"],
+          keys: [
+            "ctrl+tab",
+            "ctrl+shift+tab",
+            "ctrl+f",
+            "ctrl+r",
+            "ctrl+a",
+            "alt+1",
+            "alt+2",
+            "alt+3",
+            "alt+w",
+            "alt+s",
+            "alt+p",
+            "alt+h",
+            "alt+e",
+            "alt+u",
+            "alt+l",
+            "alt+i",
+            "alt+b",
+            "alt+g",
+            "alt+m",
+            "alt+t",
+            "alt+0",
+          ],
           onKey: view.Handler((ev) => {
-            if (ev.keyName === "ctrl+tab" || ev.keyName === "ctrl+shift+tab") {
+            const key = ev.keyName ?? "";
+            if (key === "ctrl+tab" || key === "ctrl+shift+tab") {
               const order: readonly ViewMode[] = ["sessions", "openTabs", "bookmarks"];
               const idx = order.indexOf(dialogCtrl.viewMode);
-              const delta = ev.keyName === "ctrl+shift+tab" ? -1 : 1;
+              const delta = key === "ctrl+shift+tab" ? -1 : 1;
               dialogCtrl.setViewMode(order[(idx + delta + order.length) % order.length]);
+            } else if (key === "ctrl+f") {
+              if (dialogCtrl.viewMode === "bookmarks") dialogCtrl.labelFilterEditor.Focus();
+              else {
+                dialogCtrl.setViewMode("sessions");
+                dialogCtrl.searchEditor.Focus();
+                dialogCtrl.searchEditor.SelectAll();
+              }
+            } else if (key === "ctrl+r") {
+              void dialogCtrl.runSearch(true);
+            } else if (key === "ctrl+a") {
+              if (dialogCtrl.viewMode === "sessions" && dialogCtrl.items.length > 0) {
+                const all = dialogCtrl.items.every((i) => dialogCtrl.checkedIds.has(i.sessionId));
+                dialogCtrl.checkedIds = all
+                  ? new Set<string>()
+                  : new Set(dialogCtrl.items.map((i) => i.sessionId));
+                redraw();
+              } else if (dialogCtrl.viewMode === "openTabs") {
+                const ids = Tabs.List()
+                  .map((t) => t.sessionId)
+                  .filter((id): id is string => Boolean(id));
+                const all = ids.length > 0 && ids.every((id) => dialogCtrl.checkedIds.has(id));
+                dialogCtrl.checkedIds = all ? new Set<string>() : new Set(ids);
+                redraw();
+              }
+            } else if (key === "alt+1") {
+              dialogCtrl.setViewMode("sessions");
+            } else if (key === "alt+2") {
+              dialogCtrl.setViewMode("openTabs");
+            } else if (key === "alt+3") {
+              dialogCtrl.setViewMode("bookmarks");
+            } else if (key === "alt+w") {
+              const order: readonly ViewMode[] = ["sessions", "openTabs", "bookmarks"];
+              dialogCtrl.setViewMode(order[(order.indexOf(dialogCtrl.viewMode) + 1) % order.length]);
+            } else if (key === "alt+s") {
+              dialogCtrl.statusFilter =
+                dialogCtrl.statusFilter === "tbc"
+                  ? "all"
+                  : dialogCtrl.statusFilter === "all"
+                    ? "done"
+                    : "tbc";
+              void dialogCtrl.runSearch(false);
+            } else if (key === "alt+p" && Sessions.Routed()?.directory) {
+              dialogCtrl.scopeCurrentDir = !dialogCtrl.scopeCurrentDir;
+              void dialogCtrl.runSearch(false);
+            } else if (key === "alt+h") {
+              dialogCtrl.includeArchived = !dialogCtrl.includeArchived;
+              void dialogCtrl.runSearch(false);
+            } else if (key === "alt+e") {
+              dialogCtrl.toggles = {};
+              dialogCtrl.allMode = dialogCtrl.allMode === "expanded" ? "collapsed" : "expanded";
+              redraw();
+            } else if (key === "alt+u") {
+              if (dialogCtrl.llmInfo) {
+                dialogCtrl.llmInfo = null;
+                void dialogCtrl.runSearch(false);
+              } else {
+                void dialogCtrl.findUnfinishedLlm();
+              }
+            } else if (key === "alt+l" && dialogCtrl.viewMode === "sessions") {
+              if (dialogCtrl.total > dialogCtrl.items.length) {
+                dialogCtrl.limit += 500;
+                void dialogCtrl.runSearch(false);
+              }
+            } else if (key === "alt+i" && dialogCtrl.viewMode === "sessions") {
+              dialogCtrl.showPrompts = !dialogCtrl.showPrompts;
+              if (dialogCtrl.showPrompts) void dialogCtrl.loadPromptsPreview(false);
+              redraw();
+            } else if (key === "alt+b") {
+              const list = currentOpenBookmarkedSessions();
+              if (list.length > 0) {
+                dialogCtrl.inlineBookmarkSessions = list;
+                dialogCtrl.inlineEditor.SetText(suggestGroupName(list));
+                redraw();
+                dialogCtrl.inlineEditor.Focus();
+                dialogCtrl.inlineEditor.SelectAll();
+              }
+            } else if (key === "alt+g" && dialogCtrl.checkedIds.size > 0) {
+              const list = dialogCtrl.items
+                .filter((i) => dialogCtrl.checkedIds.has(i.sessionId))
+                .map((i) => ({
+                  server: defaultServerKey(),
+                  id: i.sessionId,
+                  title: i.title,
+                  directory: i.directory,
+                }));
+              if (list.length > 0) {
+                dialogCtrl.inlineBookmarkSessions = list;
+                dialogCtrl.inlineEditor.SetText(suggestGroupName(list));
+                redraw();
+                dialogCtrl.inlineEditor.Focus();
+              }
+            } else if (key === "alt+m" && dialogCtrl.checkedIds.size > 0) {
+              markSessionsDone([...dialogCtrl.checkedIds], true);
+              dialogCtrl.checkedIds = new Set<string>();
+              void dialogCtrl.runSearch(false);
+            } else if (key === "alt+t" && dialogCtrl.checkedIds.size > 0) {
+              markSessionsDone([...dialogCtrl.checkedIds], false);
+              dialogCtrl.checkedIds = new Set<string>();
+              void dialogCtrl.runSearch(false);
+            } else if (key === "alt+0" && dialogCtrl.checkedIds.size > 0) {
+              dialogCtrl.checkedIds = new Set<string>();
+              redraw();
             }
           }),
         },
@@ -2380,10 +2702,10 @@ export default plugin.defineWindow((ctx) => {
           }),
           renderExplorerBody(view, dialogCtrl, false),
           ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-            ui.text("Ctrl+Tab switch tabs · Right-click to label · Esc close", {
-              size: 11,
-              color: "text-faint",
-            }),
+            ui.text(
+              "Ctrl+F find · Ctrl+Tab tabs · Ctrl+A select · Alt+S status · Alt+I prompts · Esc close",
+              { size: 11, color: "text-faint" },
+            ),
             ui.row({ align: "center", gap: 6 }, [
               dialogCtrl.viewMode === "sessions"
                 ? ui.button({
@@ -2649,6 +2971,22 @@ export default plugin.defineWindow((ctx) => {
           disabled: sidebarCtrl.refreshing,
           onPress: view.Handler(() => void sidebarCtrl.runSearch(true)),
         }),
+        compactCollapseIcon === "chevron-left"
+          ? ui.iconButton({
+              icon: "split",
+              help: "Cycle panel width (320 / 400 / 480 px)",
+              size: "small",
+              variant: "ghost",
+              onPress: view.Handler(() => {
+                const cur = explorerStore.Get();
+                const steps = [320, 400, 480];
+                const curW = cur.width || 320;
+                const nextW = steps.find((w) => w > curW + 10) ?? steps[0];
+                explorerStore.Set({ ...cur, width: nextW });
+                redraw();
+              }),
+            })
+          : null,
         ui.iconButton({
           icon: "outline-expand",
           help: "Open full explorer (Ctrl+Shift+K)",
@@ -2921,6 +3259,38 @@ export default plugin.defineWindow((ctx) => {
   });
 
   ctx.AddMenuItem({
+    id: "msg-open-vlc",
+    menu: "session.message",
+    title: "Open in VLC…",
+    icon: "outline-video",
+    run: (messageId, context) => {
+      const sid = context?.sessionId ?? Sessions.Routed()?.id;
+      void openMessageVideoInVlc(sid, messageId, context?.text ?? "");
+    },
+  });
+
+  ctx.AddMenuItem({
+    id: "msg-copy-video",
+    menu: "session.message",
+    title: "Copy video link",
+    icon: "copy",
+    when: (_messageId, context) =>
+      extractVideoTargetsFromText(context?.text ?? "").length > 0,
+    run: (messageId, context) => {
+      const sid = context?.sessionId ?? Sessions.Routed()?.id;
+      void (async () => {
+        const targets = await resolveMessageVideoTargets(sid, messageId, context?.text ?? "");
+        if (targets.length === 0) {
+          Toast.Info("No video link found in this message");
+          return;
+        }
+        System.CopyText(targets[0]);
+        Toast.Success("Copied video link", targets[0]);
+      })();
+    },
+  });
+
+  ctx.AddMenuItem({
     id: "msg-copy-markdown",
     menu: "session.message",
     title: "Copy Markdown",
@@ -2929,6 +3299,17 @@ export default plugin.defineWindow((ctx) => {
       const sid = context?.sessionId ?? Sessions.Routed()?.id;
       if (!sid) return;
       void copyMessageMarkdown(sid, messageId, context?.text ?? "");
+    },
+  });
+
+  ctx.AddMenuItem({
+    id: "msg-inspect-prompts",
+    menu: "session.message",
+    title: "Inspect session prompts",
+    icon: "comment",
+    run: (_messageId, context) => {
+      const sid = context?.sessionId ?? Sessions.Routed()?.id;
+      openPromptsDialog(sid ? { sessionId: sid } : undefined);
     },
   });
 
@@ -2959,7 +3340,7 @@ export default plugin.defineWindow((ctx) => {
     priority: 50,
     match: (link) => isVideoLink(link.href),
     exists: (link) => isVideoLink(link.href),
-    open: (link) => launchVlc(link.href, link.base),
+    open: (link) => launchVlc(link.href, link.base ?? Sessions.Routed()?.directory),
   });
 
   // --- Commands & Titlebar Item ---
@@ -2977,13 +3358,39 @@ export default plugin.defineWindow((ctx) => {
   });
 
   ctx.AddCommand({
+    id: "bookmark-open-tabs",
+    title: "Label open sessions",
+    description: "Save all currently open session tabs into a named Chrome-style label",
+    keywords: "bookmark label tab group save open sessions",
+    section: "navigation",
+    run: () => {
+      const list = currentOpenBookmarkedSessions();
+      if (list.length > 0) {
+        dialogCtrl.inlineBookmarkSessions = list;
+        dialogCtrl.inlineEditor.SetText(suggestGroupName(list));
+      }
+      openExplorerDialog("bookmarks");
+      if (list.length > 0) dialogCtrl.inlineEditor.Focus();
+    },
+  });
+
+  ctx.AddCommand({
     id: "open-bookmark-group",
     title: "Labels (open or create)",
     description: "Open, filter, rename, or manage saved session labels",
     keywords: "labels bookmark tab group open create restore",
     section: "navigation",
     bind: "mod+shift+b",
-    run: () => openExplorerDialog("bookmarks"),
+    run: () => {
+      if (bookmarksStore.Get().groups.length === 0) {
+        const list = currentOpenBookmarkedSessions();
+        if (list.length > 0) {
+          dialogCtrl.inlineBookmarkSessions = list;
+          dialogCtrl.inlineEditor.SetText(suggestGroupName(list));
+        }
+      }
+      openExplorerDialog("bookmarks");
+    },
   });
 
   ctx.AddCommand({

@@ -261,7 +261,7 @@ export function isVideoLink(raw: string): boolean {
   return false;
 }
 
-export function resolveVlcTarget(rawHref: string, baseDir?: string): string {
+export function resolveVlcTarget(rawHref: string, baseDir?: string, homeDir?: string): string {
   let target = rawHref.trim();
   if (/^file:\/\//i.test(target)) {
     const stripped = target.replace(/^file:\/\//i, "").replace(/^localhost(?=\/)/i, "");
@@ -269,6 +269,13 @@ export function resolveVlcTarget(rawHref: string, baseDir?: string): string {
       target = decodeURIComponent(stripped);
     } catch {
       target = stripped;
+    }
+  } else if (target.startsWith("~/")) {
+    const inferredHome =
+      homeDir ||
+      baseDir?.match(/^(\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)/)?.[1];
+    if (inferredHome) {
+      target = `${inferredHome.replace(/\/+$/, "")}/${target.slice(2)}`;
     }
   } else if (
     !/^[a-z][a-z0-9+.-]*:\/\//i.test(target) &&
@@ -283,14 +290,53 @@ export function resolveVlcTarget(rawHref: string, baseDir?: string): string {
   return target;
 }
 
+export function extractVideoTargetsFromText(text: string): string[] {
+  if (!text) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (raw: string) => {
+    const cleaned = raw.trim().replace(/[),.;:'"!?]+$/, "");
+    if (!cleaned || seen.has(cleaned)) return;
+    if (isVideoLink(cleaned)) {
+      seen.add(cleaned);
+      out.push(cleaned);
+    }
+  };
+
+  // 1. Markdown links [label](target)
+  const mdRe = /\[[^\]]*\]\(([^)\s]+)\)/g;
+  for (const m of text.matchAll(mdRe)) {
+    if (m[1]) push(m[1]);
+  }
+  // 2. Angle-bracketed links <target>
+  const angleRe = /<([^>\s]+)>/g;
+  for (const m of text.matchAll(angleRe)) {
+    if (m[1]) push(m[1]);
+  }
+  // 3. Bare URLs / paths / filenames
+  const tokenRe = /[^\s`"')<>]+/g;
+  for (const m of text.matchAll(tokenRe)) {
+    if (m[0]) push(m[0]);
+  }
+  return out;
+}
+
+function collectMessageParts(payload: unknown): unknown[] | undefined {
+  if (!payload || typeof payload !== "object") return undefined;
+  const obj = payload as Record<string, unknown>;
+  const inner =
+    obj.data && typeof obj.data === "object" ? (obj.data as Record<string, unknown>) : obj;
+  if (Array.isArray(inner.content)) return inner.content;
+  if (Array.isArray(inner.parts)) return inner.parts;
+  return undefined;
+}
+
 export function extractMessageMarkdown(payload: unknown, fallbackText = ""): string {
   if (!payload || typeof payload !== "object") return fallbackText;
   const obj = payload as Record<string, unknown>;
-  const parts = Array.isArray(obj.parts)
-    ? obj.parts
-    : Array.isArray((obj.data as Record<string, unknown> | undefined)?.parts)
-      ? ((obj.data as Record<string, unknown>).parts as unknown[])
-      : undefined;
+  const inner =
+    obj.data && typeof obj.data === "object" ? (obj.data as Record<string, unknown>) : obj;
+  const parts = collectMessageParts(payload);
 
   if (parts) {
     const chunks: string[] = [];
@@ -304,8 +350,51 @@ export function extractMessageMarkdown(payload: unknown, fallbackText = ""): str
     if (chunks.length > 0) return chunks.join("\n\n").trim();
   }
 
-  if (typeof obj.text === "string" && obj.text.trim()) return obj.text.trim();
+  if (
+    inner.content &&
+    typeof inner.content === "object" &&
+    !Array.isArray(inner.content) &&
+    typeof (inner.content as Record<string, unknown>).text === "string"
+  ) {
+    const t = ((inner.content as Record<string, unknown>).text as string).trim();
+    if (t) return t;
+  }
+
+  if (typeof inner.text === "string" && inner.text.trim()) return inner.text.trim();
   return fallbackText;
+}
+
+export function extractVideoTargetsFromMessage(payload: unknown, fallbackText = ""): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const addFrom = (s: string) => {
+    for (const t of extractVideoTargetsFromText(s)) {
+      if (!seen.has(t)) {
+        seen.add(t);
+        out.push(t);
+      }
+    }
+  };
+  const md = extractMessageMarkdown(payload, "");
+  if (md) addFrom(md);
+  const parts = collectMessageParts(payload);
+  if (parts) {
+    for (const part of parts) {
+      if (!part || typeof part !== "object") continue;
+      const p = part as Record<string, unknown>;
+      for (const field of ["url", "uri", "path", "src", "href"]) {
+        if (typeof p[field] === "string" && isVideoLink(p[field] as string)) {
+          const val = (p[field] as string).trim();
+          if (!seen.has(val)) {
+            seen.add(val);
+            out.push(val);
+          }
+        }
+      }
+    }
+  }
+  if (fallbackText) addFrom(fallbackText);
+  return out;
 }
 
 export interface InboxPromptMention {

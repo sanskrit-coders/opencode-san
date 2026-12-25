@@ -13,7 +13,7 @@ OpenCode v2.6+ plugin backed by a Rust SQLite FTS5 engine for searching, organiz
   - **Collapsible `YY/MM/DD` Session Explorer** on the left edge (`Ctrl+Shift+E`, works in both Top Tabs and Side Tabs layouts) and full dialog (`Ctrl+Shift+K`, `Ctrl+Tab` / `Ctrl+Shift+Tab` across `Sessions`, `Open`, and `Labels`), with auto-reveal of the active routed session, Done/TBC tracking, live session status & background shell/job indicators, and LLM unfinished detection.
   - **Chrome-style Labels (`Ctrl+Shift+B`):** Filter labels by words in title (`Title only` / `Title + sessions`), reverse-chronological ordering with date/time on labels and sessions, and right-click **Add to label** on explorer rows, sidebar sessions, and messages.
   - **Copy Markdown** in message right-click menus (`session.message`).
-  - **Open video links in VLC** (`AddLinkHandler` + `Process.Spawn` for local `.mp4`/`.mkv`/etc. and streaming URLs, plus command `Open video path or URL in VLC`).
+  - **Open video links in VLC:** Left-click video links (`AddLinkHandler`) or right-click any message (`Open in VLC…` / `Copy video link`) to launch VLC for local `.mp4`/`.mkv`/etc. paths and streaming URLs, plus command `Open video path or URL in VLC`.
   - **Concatenate queued messages:** `Concat queued (N)` button above the composer (`composer.before`) when 2+ user messages are queued (plus Command Palette action `Concatenate queued messages`), preserving file/agent/skill attachments.
   - **Force refresh preview** button in the side preview panel (`session.panel.end`) and prompt inspector (`Alt+I`).
 

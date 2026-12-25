@@ -7,6 +7,8 @@ import {
   buildDateTree,
   extractMessageMarkdown,
   extractQueuedUserItems,
+  extractVideoTargetsFromMessage,
+  extractVideoTargetsFromText,
   formatDateTime,
   hasQueuedControlItems,
   isVideoLink,
@@ -58,7 +60,27 @@ describe("opencode-san v2.6+ Psychoscript GUI helpers", () => {
     expect(resolveVlcTarget("clips/out.mp4", "/home/user/repo")).toBe(
       "/home/user/repo/clips/out.mp4",
     );
+    expect(resolveVlcTarget("~/Videos/clip.mkv", "/home/user/repo")).toBe(
+      "/home/user/Videos/clip.mkv",
+    );
     expect(resolveVlcTarget("https://youtu.be/abc")).toBe("https://youtu.be/abc");
+
+    const extracted = extractVideoTargetsFromText(
+      "Watch [the talk](https://youtu.be/abc123) or `~/Videos/demo.mp4` and /tmp/raw.mkv.",
+    );
+    expect(extracted).toEqual([
+      "https://youtu.be/abc123",
+      "~/Videos/demo.mp4",
+      "/tmp/raw.mkv",
+    ]);
+
+    expect(
+      extractVideoTargetsFromMessage({
+        data: {
+          content: [{ type: "text", text: "See [clip](out/clip.webm)!" }],
+        },
+      }),
+    ).toEqual(["out/clip.webm"]);
   });
 
   test("extractMessageMarkdown pulls non-synthetic text parts and falls back cleanly", () => {
@@ -249,5 +271,11 @@ describe("opencode-san v2.6+ manifest and plugin wiring", () => {
     expect(initSrc).toContain("/api/experimental/job?status=running");
     expect(initSrc).toContain('Server.OnEvent("experimental.job."');
     expect(initSrc).toContain("renderRunningJobsBadges");
+    expect(initSrc).toContain('id: "msg-open-vlc"');
+    expect(initSrc).toContain('id: "msg-copy-video"');
+    expect(initSrc).toContain('id: "msg-inspect-prompts"');
+    expect(initSrc).toContain('id: "bookmark-open-tabs"');
+    expect(initSrc).toContain('"ctrl+f"');
+    expect(initSrc).toContain('"ctrl+a"');
   });
 });
