@@ -2334,6 +2334,18 @@ export default plugin.defineWindow((ctx) => {
     },
   });
 
+  // --- Side Panel: Session Explorer (also usable in Top Tabs mode) ---
+
+  ctx.AddPanel({
+    id: "explorer",
+    title: "Session Explorer",
+    description: "Browse YY/MM/DD sessions, open tabs, and labels",
+    icon: "calendar",
+    width: 340,
+    render: (view) =>
+      ui.col({ w: "full", h: "full", pad: 8 }, [renderExplorerBody(view, sidebarCtrl, true)]),
+  });
+
   // --- Sidebar Slot: Collapsible Session Explorer ---
 
   ctx.AddSlot({
