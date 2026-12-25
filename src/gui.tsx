@@ -8,6 +8,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 import { Portal } from "solid-js/web";
 import { Command, Ipc, Plugin, Slot, Store, Style, TitlebarItem, type DialogHandle } from "@opencode/plugin/gui";
 import { Changes } from "@opencode/plugin/gui/review";
+import { selectionToMarkdown } from "./markdown-selection.js";
 import {
   SessionSearchRpc,
   type FindUnfinishedOutput,
@@ -1052,6 +1053,7 @@ type ContextMenuState =
       readonly y: number;
       readonly source: "main";
       readonly selectedText: string;
+      readonly selectedMarkdown: string;
       readonly hasCurrentSession: boolean;
       readonly currentSession?: BookmarkedSession;
       readonly videoTarget?: string;
@@ -1559,22 +1561,38 @@ export default Plugin.define({
                   </>
                 )}
               </Show>
-              <Show when={m.selectedText}>
+            </Show>
+            <Show when={m.selectedText}>
+              <Show when={m.inMainPane}>
                 <div class="oss-ctx-sep" />
-                <button
-                  type="button"
-                  class="oss-ctx-item"
-                  onClick={() => {
-                    void ctx.system.copy(m.selectedText);
-                    closeCtxMenu();
-                  }}
-                >
-                  <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
-                    <ctx.ui.Icon name="copy" size="small" />
-                    <span>Copy</span>
-                  </span>
-                </button>
               </Show>
+              <button
+                type="button"
+                class="oss-ctx-item"
+                onClick={() => {
+                  const md = m.selectedMarkdown || m.selectedText;
+                  void ctx.system.copy(md);
+                  closeCtxMenu();
+                }}
+              >
+                <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
+                  <ctx.ui.Icon name="code" size="small" />
+                  <span>Copy Markdown</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                class="oss-ctx-item"
+                onClick={() => {
+                  void ctx.system.copy(m.selectedText);
+                  closeCtxMenu();
+                }}
+              >
+                <span style={{ display: "flex", "align-items": "center", gap: "7px" }}>
+                  <ctx.ui.Icon name="copy" size="small" />
+                  <span>Copy</span>
+                </span>
+              </button>
             </Show>
           </div>
         );
@@ -1769,13 +1787,15 @@ export default Plugin.define({
         return;
       }
 
-      const selectedText = window.getSelection()?.toString()?.trim() ?? "";
+      const sel = window.getSelection();
+      const selectedText = sel?.toString()?.trim() ?? "";
       const videoTarget = extractVideoTarget(target, selectedText);
       const inMainPane = !!target.closest("main");
       const inSidePanel = !!target.closest("#review-panel");
-      if (!inMainPane && !(inSidePanel && videoTarget)) return;
-      if (!videoTarget && target.closest("img, video, a[href]")) return;
+      if (!inMainPane && !(inSidePanel && (videoTarget || selectedText))) return;
+      if (!videoTarget && !selectedText && target.closest("img, video, a[href]")) return;
 
+      const selectedMarkdown = selectedText ? selectionToMarkdown(sel) : "";
       const currentSession = getCurrentBookmarkedSession();
       const cwd = ctx.sessions.current()?.directory;
       e.preventDefault();
@@ -1785,6 +1805,7 @@ export default Plugin.define({
         y: e.clientY,
         source: "main",
         selectedText,
+        selectedMarkdown,
         hasCurrentSession: !!currentSession,
         currentSession,
         videoTarget,

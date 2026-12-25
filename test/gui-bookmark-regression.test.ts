@@ -105,4 +105,10 @@ describe("opencode-san left-panel right-click bookmarking", () => {
     expect(guiSrc).toContain("ctx.provide(ZoomController,");
     expect(guiSrc).toContain("win.webContents.setZoomFactor(next);");
   });
+
+  test("right-clicking selected text offers Copy Markdown via selectionToMarkdown", () => {
+    expect(guiSrc).toContain('import { selectionToMarkdown } from "./markdown-selection.js";');
+    expect(guiSrc).toContain("const selectedMarkdown = selectedText ? selectionToMarkdown(sel) : \"\";");
+    expect(guiSrc).toContain("<span>Copy Markdown</span>");
+  });
 });
