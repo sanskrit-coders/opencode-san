@@ -115,5 +115,9 @@ describe("opencode-san v2.6+ manifest and plugin wiring", () => {
     expect(initSrc).toContain('menu: "session.row"');
     expect(initSrc).toContain("ctx.AddLinkHandler({");
     expect(initSrc).toContain("Add to label");
+    expect(initSrc).toContain("function renderSessionStatusIcon(");
+    expect(initSrc).toContain('status === "waiting-question"');
+    expect(initSrc).toContain('status === "waiting-permission"');
+    expect(initSrc).toContain("Sessions.Changed.Connect(");
   });
 });

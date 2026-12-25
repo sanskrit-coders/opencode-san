@@ -461,7 +461,7 @@ export default plugin.defineWindow((ctx) => {
       items.push({
         id: "label:sub",
         title: "Add to label",
-        icon: "pin",
+        icon: "grid-plus",
         children: labelChildren,
       });
     }
@@ -897,6 +897,88 @@ export default plugin.defineWindow((ctx) => {
     redraw();
   });
 
+  Sessions.Changed.Connect(() => {
+    redraw();
+  });
+
+  function getSessionLiveState(sessionId: string, server?: string) {
+    const s = (server ? Sessions.Get(sessionId, server) : null) ?? Sessions.Get(sessionId);
+    const status = s?.status;
+    const busy = Boolean(s?.busy || status === "busy");
+    return { status, busy };
+  }
+
+  function renderSessionStatusIcon(
+    status: SessionStatus | undefined,
+    busy: boolean,
+    isFocused: boolean,
+    isOpenTab: boolean,
+  ): UiNode | null {
+    if (status === "waiting-question") {
+      return ui.icon("help-bold", {
+        size: 12,
+        color: "status-warning",
+        help: "Waiting on question",
+      });
+    }
+    if (status === "waiting-permission") {
+      return ui.icon("shield", {
+        size: 12,
+        color: "status-warning",
+        help: "Needs permission",
+      });
+    }
+    if (status === "error") {
+      return ui.icon("circle-x", {
+        size: 12,
+        color: "status-danger",
+        help: "Error",
+      });
+    }
+    if (busy || status === "busy") {
+      return ui.icon("refresh", {
+        size: 12,
+        color: "status-success",
+        spin: true,
+        help: "Running",
+      });
+    }
+    if (isFocused) {
+      return ui.icon("status-active", {
+        size: 12,
+        color: "accent",
+        help: "Current active tab",
+      });
+    }
+    if (isOpenTab) {
+      return ui.icon("eye", {
+        size: 12,
+        color: "text-interactive",
+        help: "Open in a tab",
+      });
+    }
+    return null;
+  }
+
+  function renderSessionStatusBadge(
+    status: SessionStatus | undefined,
+    busy: boolean,
+  ): UiNode | null {
+    if (status === "waiting-question") {
+      return ui.badge({ text: "question", variant: "warning", icon: "help-bold" });
+    }
+    if (status === "waiting-permission") {
+      return ui.badge({ text: "permission", variant: "warning", icon: "shield" });
+    }
+    if (status === "error") {
+      return ui.badge({ text: "error", variant: "danger", icon: "circle-x" });
+    }
+    if (busy || status === "busy") {
+      return ui.badge({ text: "running", variant: "success", icon: "refresh" });
+    }
+    return null;
+  }
+
   // Initial load for sidebar explorer
   task.spawn(async () => {
     await sidebarCtrl.runSearch(false);
@@ -940,9 +1022,12 @@ export default plugin.defineWindow((ctx) => {
       .filter((t) => Boolean(t.sessionId))
       .map((t) => {
         const s = Sessions.Get(t.sessionId!, t.server);
+        const live = getSessionLiveState(t.sessionId!, t.server);
         return {
           tabId: t.id,
           active: t.active,
+          status: live.status,
+          busy: live.busy,
           session: {
             server: t.server || defaultServerKey(),
             id: t.sessionId!,
@@ -952,6 +1037,9 @@ export default plugin.defineWindow((ctx) => {
           model: s?.modelId ? shortModel(`${s.providerId ?? ""}/${s.modelId}`) : "",
         };
       });
+    const openStatusStamp = openTabsEntries
+      .map((e) => `${e.session.id}:${e.status ?? (e.busy ? "busy" : "idle")}:${e.active ? 1 : 0}`)
+      .join(",");
 
     const itemTimeMap = new Map<string, number>();
     for (const it of ctrl.items) {
@@ -978,6 +1066,7 @@ export default plugin.defineWindow((ctx) => {
       ctrl.labelFilterEditor.Version(),
       ctrl.inlineEditor.Version(),
       routedId ?? "",
+      openStatusStamp,
       Tabs.List().length,
       ctrl.viewMode,
       ctrl.statusFilter,
@@ -1008,9 +1097,9 @@ export default plugin.defineWindow((ctx) => {
           size: "small",
           variant: "pill",
           items: [
-            { id: "sessions", label: compact ? "Sessions" : "Sessions (YY/MM/DD)", icon: "calendar" },
-            { id: "openTabs", label: `Open (${openTabsEntries.length})`, icon: "sessions-stack" },
-            { id: "bookmarks", label: `Labels (${groups.length})`, icon: "pin" },
+            { id: "sessions", label: compact ? "Sessions" : "Sessions (YY/MM/DD)", icon: "bullet-list" },
+            { id: "openTabs", label: `Open (${openTabsEntries.length})`, icon: "window-analytics" },
+            { id: "bookmarks", label: `Labels (${groups.length})`, icon: "grid-plus" },
           ],
           onChange: view.Handler((ev) => {
             if (ev.value === "sessions" || ev.value === "openTabs" || ev.value === "bookmarks") {
@@ -1118,7 +1207,7 @@ export default plugin.defineWindow((ctx) => {
             !compact
               ? ui.button({
                   text: ctrl.llmInfo ? "Clear LLM" : "Find unfinished (LLM)",
-                  icon: "bolt",
+                  icon: "brain",
                   size: "small",
                   variant: ctrl.llmInfo ? "contrast" : "neutral",
                   loading: ctrl.llmLoading,
@@ -1213,7 +1302,7 @@ export default plugin.defineWindow((ctx) => {
                   ui.text(`${ctrl.checkedIds.size} selected`, { size: 12, weight: "semibold" }),
                   ui.button({
                     text: "Label…",
-                    icon: "pin",
+                    icon: "grid-plus",
                     size: "small",
                     variant: "contrast",
                     onPress: view.Handler(() => {
@@ -1350,6 +1439,7 @@ export default plugin.defineWindow((ctx) => {
                     const item = r.item!;
                     const isFocused = routedId === item.sessionId;
                     const isOpenTab = openSessionIds.has(item.sessionId);
+                    const liveState = getSessionLiveState(item.sessionId);
                     const isSelected = ctrl.selectedSessionId === item.sessionId;
                     const isChecked = ctrl.checkedIds.has(item.sessionId);
                     const done = isSessionDone(item.sessionId);
@@ -1443,11 +1533,12 @@ export default plugin.defineWindow((ctx) => {
                           },
                           [
                             ui.row({ w: "full", align: "center", gap: 5 }, [
-                              isFocused
-                                ? ui.icon("status-active", { size: 12, color: "accent" })
-                                : isOpenTab
-                                  ? ui.icon("eye", { size: 12, color: "text-interactive" })
-                                  : null,
+                              renderSessionStatusIcon(
+                                liveState.status,
+                                liveState.busy,
+                                isFocused,
+                                isOpenTab,
+                              ),
                               ui.text(item.title, {
                                 size: 12,
                                 weight: "medium",
@@ -1462,6 +1553,7 @@ export default plugin.defineWindow((ctx) => {
                               }),
                             ]),
                             ui.row({ w: "full", align: "center", gap: 4, clip: true }, [
+                              renderSessionStatusBadge(liveState.status, liveState.busy),
                               ...chips,
                               ui.text(shortDir(item.directory), {
                                 mono: true,
@@ -1620,7 +1712,7 @@ export default plugin.defineWindow((ctx) => {
                   ui.text(`${ctrl.checkedIds.size} selected`, { size: 12, weight: "semibold" }),
                   ui.button({
                     text: "Label…",
-                    icon: "pin",
+                    icon: "grid-plus",
                     size: "small",
                     variant: "contrast",
                     onPress: view.Handler(() => {
@@ -1750,9 +1842,12 @@ export default plugin.defineWindow((ctx) => {
                         },
                         [
                           ui.row({ w: "full", align: "center", gap: 5 }, [
-                            entry.active
-                              ? ui.icon("status-active", { size: 12, color: "accent" })
-                              : null,
+                            renderSessionStatusIcon(
+                              entry.status,
+                              entry.busy,
+                              entry.active,
+                              true,
+                            ),
                             ui.text(entry.session.title, {
                               size: 12,
                               weight: "medium",
@@ -1762,6 +1857,7 @@ export default plugin.defineWindow((ctx) => {
                             }),
                           ]),
                           ui.row({ w: "full", align: "center", gap: 4, clip: true }, [
+                            renderSessionStatusBadge(entry.status, entry.busy),
                             ...chips,
                             ui.text(shortDir(entry.session.directory), {
                               mono: true,
@@ -1894,7 +1990,7 @@ export default plugin.defineWindow((ctx) => {
                           !compact
                             ? ui.button({
                                 text: "Replace",
-                                icon: "repeat",
+                                icon: "outline-reset",
                                 size: "small",
                                 variant: "neutral",
                                 onPress: view.Handler(() => {
@@ -1981,6 +2077,9 @@ export default plugin.defineWindow((ctx) => {
                         { w: "full", pl: 10, gap: 2 },
                         orderedSessions.map((s) => {
                           const ts = getSessionTs(s);
+                          const live = getSessionLiveState(s.id, s.server);
+                          const isFocused = routedId === s.id;
+                          const isOpenTab = openSessionIds.has(s.id);
                           return ui.frame(
                             {
                               direction: "row",
@@ -2013,6 +2112,12 @@ export default plugin.defineWindow((ctx) => {
                                   }),
                                 },
                                 [
+                                  renderSessionStatusIcon(
+                                    live.status,
+                                    live.busy,
+                                    isFocused,
+                                    isOpenTab,
+                                  ),
                                   ui.text(s.title, {
                                     size: 12,
                                     weight: "medium",
@@ -2340,7 +2445,7 @@ export default plugin.defineWindow((ctx) => {
     id: "explorer",
     title: "Session Explorer",
     description: "Browse YY/MM/DD sessions, open tabs, and labels",
-    icon: "calendar",
+    icon: "bullet-list",
     width: 340,
     render: (view) =>
       ui.col({ w: "full", h: "full", pad: 8 }, [renderExplorerBody(view, sidebarCtrl, true)]),
@@ -2366,7 +2471,7 @@ export default plugin.defineWindow((ctx) => {
         },
         [
           ui.icon(open ? compactCollapseIcon : "chevron-right", { size: 12 }),
-          ui.icon("calendar", { size: 14 }),
+          ui.icon("bullet-list", { size: 14 }),
           ui.text("Session Explorer", { size: 12, weight: "semibold", truncate: true }),
         ],
       ),
@@ -2524,7 +2629,7 @@ export default plugin.defineWindow((ctx) => {
     id: "row-add-label",
     menu: "session.row",
     title: "Add to label…",
-    icon: "pin",
+    icon: "grid-plus",
     run: (sessionId) => {
       const target = sessionToBookmarked(sessionId);
       if (!target) return;
@@ -2556,7 +2661,7 @@ export default plugin.defineWindow((ctx) => {
     id: "msg-add-label",
     menu: "session.message",
     title: "Add session to label…",
-    icon: "pin",
+    icon: "grid-plus",
     run: (_messageId, context) => {
       const sid = context?.sessionId ?? Sessions.Routed()?.id;
       const target = sid ? sessionToBookmarked(sid) : null;
