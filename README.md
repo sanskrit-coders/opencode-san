@@ -1,6 +1,6 @@
 # opencode-san
 
-OpenCode plugin backed by a Rust SQLite FTS5 engine for searching, organizing, bookmarking, and reopening sessions across restarts — without forking OpenCode.
+OpenCode plugin backed by a Rust SQLite FTS5 engine for searching, organizing, labeling, and reopening sessions across restarts — without forking OpenCode.
 
 ## Features
 
@@ -8,22 +8,21 @@ OpenCode plugin backed by a Rust SQLite FTS5 engine for searching, organizing, b
   - Reads `~/.local/share/opencode/opencode.db` (`session_v2` + `session_message` where `type = 'user'`) read-only into `~/.cache/opencode/opencode-san-sessions.db`.
   - Excludes child subagent sessions (`parent_id IS NOT NULL`) and ephemeral `/tmp/...` probe runs by default.
   - Captures the **last model used** (`providerID/modelID#variant`) for each session.
-- **Desktop GUI (`./gui-experimental`):**
-  - **Auto-restore open sessions** across GUI starts/restarts via `Store.global`.
-  - **Mark Done / To be continued** per session (defaults to **TBC**; filter by `TBC only` / `All` / `Done only`).
-  - **Find unfinished (LLM)** button: uses `google/antigravity-gemini-3.5-flash-lite` over the Rust candidate summary (`candidates` subcommand) to surface sessions without a successful response, stalled `"continue"` prompts, or mid-task stops.
-  - **Collapsible `YY/MM/DD` date tree** with active status icons (`running`, `needs input`, `current tab`, `open tab`), last model badge, and full prompt inspection pane.
-  - **Multi-select & Chrome-style right-click bookmarking:** Ctrl/Shift+Click multiple tabs on OpenCode's native tab bar (or in the **Sessions** / **Open tabs** views) and **right-click** to bookmark into a new or existing color-coded tab group, open multiple sessions, or mark Done/TBC.
-  - Shortcuts: `Ctrl+Shift+K` (**Search all sessions & prompts** / `/history`), `Ctrl+Shift+B` (**Open bookmarked tab group**), plus the **All sessions** titlebar button.
+- **Desktop GUI (`./gui-experimental` → `gui/plugin.toml`, OpenCode v2.6+ Psychoscript / Rune):**
+  - **Auto-restore open sessions** across GUI starts/restarts via `Store.Value`.
+  - **Collapsible `YY/MM/DD` Session Explorer** in the left sidebar (`Ctrl+Shift+E`) and full dialog (`Ctrl+Shift+K`, `Ctrl+Tab` / `Ctrl+Shift+Tab` across `Sessions`, `Open`, and `Labels`), with auto-reveal of the active routed session, Done/TBC tracking, and LLM unfinished detection.
+  - **Chrome-style Labels (`Ctrl+Shift+B`):** Filter labels by words in title (`Title only` / `Title + sessions`), reverse-chronological ordering with date/time on labels and sessions, and right-click **Add to label** on explorer rows, sidebar sessions, and messages.
+  - **Copy Markdown** button under assistant turns (`session.message.footer`) and in message right-click menus (`session.message`).
+  - **Open video links in VLC** (`AddLinkHandler` + `Process.Spawn` for local `.mp4`/`.mkv`/etc. and streaming URLs, plus command `Open video path or URL in VLC`).
+  - **Force refresh preview** button in the side preview panel (`session.panel.end`) and prompt inspector (`Alt+I`).
 
 ## Build & Test
 
 ```sh
 cargo test --release --manifest-path rust/Cargo.toml
-cargo build --release --manifest-path rust/Cargo.toml
+cargo build --release -j2 --manifest-path rust/Cargo.toml
 bun install
 bun run typecheck
-bun run build
 bun test
 ```
 

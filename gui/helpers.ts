@@ -1,0 +1,309 @@
+export interface BookmarkedSession {
+  readonly server: string;
+  readonly id: string;
+  readonly title: string;
+  readonly directory: string;
+}
+
+export interface BookmarkGroup {
+  id: string;
+  name: string;
+  color: string;
+  updatedAt: number;
+  sessions: BookmarkedSession[];
+}
+
+export interface SessionSearchItem {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly directory: string;
+  readonly timeCreated: number;
+  readonly timeUpdated: number;
+  readonly promptCount: number;
+  readonly archived: boolean;
+  readonly outcome: string;
+  readonly lastModel: string;
+  readonly snippet: string;
+}
+
+export interface TreeDay {
+  readonly key: string;
+  readonly dd: string;
+  readonly weekday: string;
+  readonly items: readonly SessionSearchItem[];
+}
+
+export interface TreeMonth {
+  readonly key: string;
+  readonly mm: string;
+  readonly monthName: string;
+  readonly days: readonly TreeDay[];
+  readonly count: number;
+}
+
+export interface TreeYear {
+  readonly key: string;
+  readonly yy: string;
+  readonly fullYear: string;
+  readonly months: readonly TreeMonth[];
+  readonly count: number;
+}
+
+export const GROUP_COLORS = [
+  { id: "blue", label: "Steel", hex: "#3b82f6" },
+  { id: "green", label: "Sage", hex: "#22c55e" },
+  { id: "orange", label: "Copper", hex: "#f97316" },
+  { id: "purple", label: "Iris", hex: "#8b5cf6" },
+  { id: "pink", label: "Rose", hex: "#ec4899" },
+  { id: "amber", label: "Amber", hex: "#eab308" },
+] as const;
+
+export function colorHex(id: string): string {
+  const found = GROUP_COLORS.find((c) => c.id === id);
+  return found ? found.hex : GROUP_COLORS[0].hex;
+}
+
+export function nextColor(id: string): string {
+  const idx = GROUP_COLORS.findIndex((c) => c.id === id);
+  return GROUP_COLORS[(idx + 1) % GROUP_COLORS.length].id;
+}
+
+export function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+export function buildDateTree(items: readonly SessionSearchItem[]): TreeYear[] {
+  const years = new Map<
+    string,
+    {
+      yy: string;
+      fullYear: string;
+      months: Map<
+        string,
+        {
+          mm: string;
+          monthName: string;
+          days: Map<string, { dd: string; weekday: string; items: SessionSearchItem[] }>;
+          count: number;
+        }
+      >;
+      count: number;
+    }
+  >();
+
+  for (const item of items) {
+    const d = new Date(item.timeUpdated || item.timeCreated);
+    const fullYear = String(d.getFullYear());
+    const yy = fullYear.slice(-2);
+    const mm = pad2(d.getMonth() + 1);
+    const dd = pad2(d.getDate());
+    const yKey = yy;
+    const mKey = `${yy}/${mm}`;
+    const dKey = `${yy}/${mm}/${dd}`;
+
+    let yNode = years.get(yKey);
+    if (!yNode) {
+      yNode = { yy, fullYear, months: new Map(), count: 0 };
+      years.set(yKey, yNode);
+    }
+    yNode.count++;
+
+    let mNode = yNode.months.get(mKey);
+    if (!mNode) {
+      const monthName = d.toLocaleDateString(undefined, { month: "short" });
+      mNode = { mm, monthName, days: new Map(), count: 0 };
+      yNode.months.set(mKey, mNode);
+    }
+    mNode.count++;
+
+    let dNode = mNode.days.get(dKey);
+    if (!dNode) {
+      const weekday = d.toLocaleDateString(undefined, { weekday: "short" });
+      dNode = { dd, weekday, items: [] };
+      mNode.days.set(dKey, dNode);
+    }
+    dNode.items.push(item);
+  }
+
+  const out: TreeYear[] = [];
+  for (const [yKey, yNode] of years) {
+    const months: TreeMonth[] = [];
+    for (const [mKey, mNode] of yNode.months) {
+      const days: TreeDay[] = [];
+      for (const [dKey, dNode] of mNode.days) {
+        days.push({
+          key: dKey,
+          dd: dNode.dd,
+          weekday: dNode.weekday,
+          items: dNode.items,
+        });
+      }
+      months.push({
+        key: mKey,
+        mm: mNode.mm,
+        monthName: mNode.monthName,
+        days,
+        count: mNode.count,
+      });
+    }
+    out.push({
+      key: yKey,
+      yy: yNode.yy,
+      fullYear: yNode.fullYear,
+      months,
+      count: yNode.count,
+    });
+  }
+  return out;
+}
+
+export function formatDate(ms: number): string {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  }
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+export function formatDateTime(ms: number): string {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const now = new Date();
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function shortDir(dir: string): string {
+  return dir.replace(/^\/home\/[^/]+/, "~");
+}
+
+export function shortModel(model: string): string {
+  if (!model) return "";
+  const slash = model.indexOf("/");
+  return slash >= 0 ? model.slice(slash + 1) : model;
+}
+
+export function matchesBookmarkFilter(
+  group: { readonly name: string; readonly sessions: readonly { readonly title: string }[] },
+  query: string,
+  includeSessions: boolean,
+): boolean {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const haystack = includeSessions
+    ? `${group.name} ${group.sessions.map((s) => s.title).join(" ")}`.toLowerCase()
+    : group.name.toLowerCase();
+  return words.every((w) => haystack.includes(w));
+}
+
+export function sortGroupsReverseChronological<T extends { readonly updatedAt?: number }>(
+  groups: readonly T[],
+): T[] {
+  return [...groups].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+}
+
+export function suggestGroupName(sessions: readonly BookmarkedSession[]): string {
+  if (sessions.length === 0) return "Label";
+  const dirs = new Set(sessions.map((s) => s.directory).filter(Boolean));
+  if (dirs.size === 1) {
+    const only = [...dirs][0];
+    const base = only.split("/").filter(Boolean).pop();
+    if (base) return base;
+  }
+  return sessions[0].title.slice(0, 40) || "Label";
+}
+
+const VIDEO_EXT_RE =
+  /\.(?:mp4|mkv|webm|mov|avi|m4v|flv|wmv|mpg|mpeg|m2v|3gp|3g2|ts|m2ts|mts|ogv|vob|rm|rmvb|divx|asf|m3u|m3u8|pls|mpd)(?:[?#].*)?$/i;
+
+export function isVideoLink(raw: string): boolean {
+  const s = raw.trim();
+  if (!s || /\s/.test(s)) return false;
+  if (VIDEO_EXT_RE.test(s)) return true;
+  const httpMatch = s.match(/^https?:\/\/([^/?#]+)([^?#]*)(?:\?([^#]*))?/i);
+  if (httpMatch) {
+    const host = httpMatch[1].toLowerCase();
+    const pathname = httpMatch[2] || "/";
+    const search = httpMatch[3] || "";
+    if (
+      ((host === "youtube.com" ||
+        host === "www.youtube.com" ||
+        host === "m.youtube.com" ||
+        host === "music.youtube.com") &&
+        (pathname === "/watch" ||
+          pathname.startsWith("/shorts/") ||
+          pathname.startsWith("/live/") ||
+          pathname.startsWith("/embed/"))) ||
+      (host === "youtu.be" && pathname.length > 1) ||
+      ((host === "vimeo.com" || host === "www.vimeo.com") && /^\/\d+/.test(pathname)) ||
+      (host === "www.twitch.tv" && pathname.startsWith("/videos/")) ||
+      host === "clips.twitch.tv" ||
+      ((host === "dailymotion.com" || host === "www.dailymotion.com") &&
+        pathname.startsWith("/video/")) ||
+      (host === "streamable.com" && pathname.length > 1)
+    ) {
+      return true;
+    }
+    if (/mime=video/i.test(search)) return true;
+  }
+  return false;
+}
+
+export function resolveVlcTarget(rawHref: string, baseDir?: string): string {
+  let target = rawHref.trim();
+  if (/^file:\/\//i.test(target)) {
+    const stripped = target.replace(/^file:\/\//i, "").replace(/^localhost(?=\/)/i, "");
+    try {
+      target = decodeURIComponent(stripped);
+    } catch {
+      target = stripped;
+    }
+  } else if (
+    !/^[a-z][a-z0-9+.-]*:\/\//i.test(target) &&
+    !target.startsWith("/") &&
+    !target.startsWith("~/") &&
+    baseDir
+  ) {
+    const cleanBase = baseDir.replace(/\/+$/, "");
+    const cleanRel = target.replace(/^\.\//, "");
+    target = `${cleanBase}/${cleanRel}`;
+  }
+  return target;
+}
+
+export function extractMessageMarkdown(payload: unknown, fallbackText = ""): string {
+  if (!payload || typeof payload !== "object") return fallbackText;
+  const obj = payload as Record<string, unknown>;
+  const parts = Array.isArray(obj.parts)
+    ? obj.parts
+    : Array.isArray((obj.data as Record<string, unknown> | undefined)?.parts)
+      ? ((obj.data as Record<string, unknown>).parts as unknown[])
+      : undefined;
+
+  if (parts) {
+    const chunks: string[] = [];
+    for (const part of parts) {
+      if (!part || typeof part !== "object") continue;
+      const p = part as Record<string, unknown>;
+      if (p.type === "text" && p.synthetic !== true && typeof p.text === "string" && p.text.trim()) {
+        chunks.push(p.text);
+      }
+    }
+    if (chunks.length > 0) return chunks.join("\n\n").trim();
+  }
+
+  if (typeof obj.text === "string" && obj.text.trim()) return obj.text.trim();
+  return fallbackText;
+}

@@ -1,31 +1,27 @@
 {
   "name": "opencode-san",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "OpenCode plugin for full-text searching and browsing all past sessions and user prompts",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./rpc": "./src/rpc.ts",
-    "./gui-experimental": "./dist/gui-experimental.cjs"
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
     "src",
-    "dist"
+    "gui"
   ],
   "scripts": {
-    "build": "vite build",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p gui/tsconfig.json",
     "test": "bun test"
   },
   "dependencies": {
-    "@opencode/plugin": "2.5.1"
+    "@opencode/plugin": "2.6.7"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
     "@types/node": "^22.0.0",
-    "solid-js": "^1.9.5",
-    "typescript": "^5.8.0",
-    "vite": "^6.2.0",
-    "vite-plugin-solid": "^2.11.2"
+    "typescript": "^5.8.0"
   }
 }

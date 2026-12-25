@@ -1,0 +1,2582 @@
+import plugin from "@opencode/plugin";
+import ui from "@opencode/ui";
+import {
+  buildDateTree,
+  colorHex,
+  extractMessageMarkdown,
+  formatDate,
+  formatDateTime,
+  GROUP_COLORS,
+  isVideoLink,
+  matchesBookmarkFilter,
+  nextColor,
+  pad2,
+  resolveVlcTarget,
+  shortDir,
+  shortModel,
+  sortGroupsReverseChronological,
+  suggestGroupName,
+  type BookmarkedSession,
+  type BookmarkGroup,
+  type SessionSearchItem,
+} from "./helpers";
+
+interface SessionTabsState {
+  open: Array<{ server: string; id: string }>;
+  activeId: string;
+}
+
+interface BookmarksState {
+  groups: BookmarkGroup[];
+}
+
+interface DoneSessionsState {
+  ids: string[];
+}
+
+interface ExplorerState {
+  open: boolean;
+  width: number;
+}
+
+interface SearchSessionsOutput {
+  items: SessionSearchItem[];
+  total: number;
+}
+
+interface SessionPromptEntry {
+  messageId: string;
+  timeCreated: number;
+  text: string;
+}
+
+interface SessionPromptsOutput {
+  prompts: SessionPromptEntry[];
+}
+
+interface UnfinishedSessionMatch {
+  sessionId: string;
+  reason: string;
+}
+
+interface FindUnfinishedOutput {
+  scanned: number;
+  model: string;
+  matches: UnfinishedSessionMatch[];
+}
+
+type ViewMode = "sessions" | "openTabs" | "bookmarks";
+type StatusFilter = "tbc" | "all" | "done";
+
+interface FlatTreeRow {
+  readonly kind: "year" | "month" | "day" | "session" | "loadMore";
+  readonly navId: string;
+  readonly nodeKey?: string;
+  readonly label?: string;
+  readonly subLabel?: string;
+  readonly count?: number;
+  readonly depth: number;
+  readonly expanded?: boolean;
+  readonly dayIds?: readonly string[];
+  readonly item?: SessionSearchItem;
+}
+
+export default plugin.defineWindow((ctx) => {
+  const Sessions = ctx.GetService("Sessions");
+  const Servers = ctx.GetService("Servers");
+  const Server = ctx.GetService("Server");
+  const Store = ctx.GetService("Store");
+  const Tabs = ctx.GetService("Tabs");
+  const Dialog = ctx.GetService("Dialog");
+  const Menu = ctx.GetService("Menu");
+  const System = ctx.GetService("System");
+  const Toast = ctx.GetService("Toast");
+  const Browser = ctx.GetService("Browser");
+  const Process = ctx.GetService("Process");
+  const App = ctx.GetService("App");
+
+  const sessionTabsStore = Store.Value<SessionTabsState>("sessionTabs", {
+    open: [],
+    activeId: "",
+  });
+  const bookmarksStore = Store.Value<BookmarksState>("bookmarks", { groups: [] });
+  const doneStore = Store.Value<DoneSessionsState>("doneSessions", { ids: [] });
+  const explorerStore = Store.Value<ExplorerState>("explorer", { open: true, width: 320 });
+
+  const changed = ctx.CreateSignal();
+  let disposed = false;
+
+  function redraw() {
+    if (!disposed) changed.Fire();
+  }
+
+  ctx.Disposing.Connect(() => {
+    disposed = true;
+  });
+
+  // --- Shared helpers over stores & live tabs ---
+
+  function doneSet(): Set<string> {
+    return new Set(doneStore.Get().ids);
+  }
+
+  function isSessionDone(sessionId: string): boolean {
+    return doneSet().has(sessionId);
+  }
+
+  function markSessionsDone(sessionIds: readonly string[], done: boolean) {
+    if (sessionIds.length === 0) return;
+    const set = new Set(doneStore.Get().ids);
+    for (const id of sessionIds) {
+      if (done) set.add(id);
+      else set.delete(id);
+    }
+    doneStore.Set({ ids: [...set] });
+    redraw();
+  }
+
+  function sortedGroups(): BookmarkGroup[] {
+    return sortGroupsReverseChronological(bookmarksStore.Get().groups);
+  }
+
+  function groupsBySessionMap(): Map<string, Array<{ id: string; name: string; color: string }>> {
+    const map = new Map<string, Array<{ id: string; name: string; color: string }>>();
+    for (const g of sortedGroups()) {
+      for (const s of g.sessions) {
+        const list = map.get(s.id) ?? [];
+        list.push({ id: g.id, name: g.name, color: g.color });
+        map.set(s.id, list);
+      }
+    }
+    return map;
+  }
+
+  function saveNewLabel(name: string, sessions: readonly BookmarkedSession[]): boolean {
+    const trimmed = name.trim();
+    if (!trimmed || sessions.length === 0) return false;
+    const current = bookmarksStore.Get().groups;
+    const color = GROUP_COLORS[current.length % GROUP_COLORS.length].id;
+    const newGroup: BookmarkGroup = {
+      id: `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      name: trimmed,
+      color,
+      updatedAt: Date.now(),
+      sessions: sessions.map((s) => ({ ...s })),
+    };
+    bookmarksStore.Set({ groups: [newGroup, ...current] });
+    Toast.Success(`Saved label "${newGroup.name}"`, `${sessions.length} session(s)`);
+    redraw();
+    return true;
+  }
+
+  function addSessionsToLabel(groupId: string, sessions: readonly BookmarkedSession[]) {
+    if (sessions.length === 0) return;
+    let groupName = "";
+    let addedCount = 0;
+    const nextGroups = bookmarksStore.Get().groups.map((g) => {
+      if (g.id !== groupId) return g;
+      groupName = g.name;
+      const seen = new Set(g.sessions.map((s) => s.id));
+      const nextSessions = [...g.sessions];
+      for (const s of sessions) {
+        if (!seen.has(s.id)) {
+          nextSessions.push({ ...s });
+          seen.add(s.id);
+          addedCount++;
+        }
+      }
+      return { ...g, sessions: nextSessions, updatedAt: Date.now() };
+    });
+    bookmarksStore.Set({ groups: nextGroups });
+    if (groupName) {
+      Toast.Success(
+        `Updated "${groupName}"`,
+        addedCount > 0
+          ? `Added ${addedCount} session(s)`
+          : "All selected sessions were already in this label",
+      );
+    }
+    redraw();
+  }
+
+  function renameLabel(groupId: string, newName: string) {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    const nextGroups = bookmarksStore.Get().groups.map((g) =>
+      g.id === groupId ? { ...g, name: trimmed, updatedAt: Date.now() } : g,
+    );
+    bookmarksStore.Set({ groups: nextGroups });
+    redraw();
+  }
+
+  function cycleLabelColor(groupId: string) {
+    const nextGroups = bookmarksStore.Get().groups.map((g) =>
+      g.id === groupId ? { ...g, color: nextColor(g.color) } : g,
+    );
+    bookmarksStore.Set({ groups: nextGroups });
+    redraw();
+  }
+
+  function deleteLabel(groupId: string) {
+    const nextGroups = bookmarksStore.Get().groups.filter((g) => g.id !== groupId);
+    bookmarksStore.Set({ groups: nextGroups });
+    redraw();
+  }
+
+  function removeSessionFromLabel(groupId: string, sessionId: string) {
+    const nextGroups = bookmarksStore.Get().groups.map((g) =>
+      g.id === groupId
+        ? {
+            ...g,
+            sessions: g.sessions.filter((s) => s.id !== sessionId),
+            updatedAt: Date.now(),
+          }
+        : g,
+    );
+    bookmarksStore.Set({ groups: nextGroups });
+    redraw();
+  }
+
+  function defaultServerKey(): string {
+    return Servers.Current() || "local";
+  }
+
+  function sessionToBookmarked(sessionId: string): BookmarkedSession | null {
+    const s = Sessions.Get(sessionId);
+    if (s) {
+      return {
+        server: s.serverId || defaultServerKey(),
+        id: s.id,
+        title: (s.title || "").trim() || s.id,
+        directory: s.directory || "",
+      };
+    }
+    const tab = Tabs.List().find((t) => t.sessionId === sessionId);
+    if (tab && tab.sessionId) {
+      return {
+        server: tab.server || defaultServerKey(),
+        id: tab.sessionId,
+        title: (tab.title || "").trim() || tab.sessionId,
+        directory: tab.directory || "",
+      };
+    }
+    return null;
+  }
+
+  function currentOpenBookmarkedSessions(): BookmarkedSession[] {
+    const out: BookmarkedSession[] = [];
+    const seen = new Set<string>();
+    for (const tab of Tabs.List()) {
+      if (!tab.sessionId || seen.has(tab.sessionId)) continue;
+      seen.add(tab.sessionId);
+      const b = sessionToBookmarked(tab.sessionId);
+      if (b) out.push(b);
+    }
+    return out;
+  }
+
+  function openSessionsList(
+    sessions: readonly { readonly server?: string; readonly id: string }[],
+    replaceExisting = false,
+  ) {
+    if (sessions.length === 0) return;
+    if (replaceExisting) {
+      const keep = new Set(sessions.map((s) => s.id));
+      for (const tab of Tabs.List()) {
+        if (tab.sessionId && !keep.has(tab.sessionId)) {
+          Tabs.Close(tab.id);
+        }
+      }
+    }
+    const fallbackServer = defaultServerKey();
+    const listedServers = new Set(Servers.List().map((s) => s.key));
+    sessions.forEach((s, idx) => {
+      const srv = s.server && listedServers.has(s.server) ? s.server : fallbackServer;
+      Tabs.Open({
+        server: srv,
+        sessionId: s.id,
+        focus: idx === sessions.length - 1,
+      });
+    });
+  }
+
+  function closeLabelTabs(group: BookmarkGroup) {
+    const ids = new Set(group.sessions.map((s) => s.id));
+    let closed = 0;
+    for (const tab of Tabs.List()) {
+      if (tab.sessionId && ids.has(tab.sessionId)) {
+        Tabs.Close(tab.id);
+        closed++;
+      }
+    }
+    if (closed > 0) {
+      Toast.Success(`Closed ${closed} tab(s) from "${group.name}"`);
+    } else {
+      Toast.Info(`No open tabs in "${group.name}"`);
+    }
+  }
+
+  // --- Auto-restore & persist open session tabs across restarts ---
+
+  let restoredOnStartup = false;
+  let lastRecordedTabsKey = "";
+
+  function syncSessionTabsPersistence() {
+    const servers = Servers.List();
+    if (servers.length === 0) return;
+
+    const currentTabs = Tabs.List();
+    if (!restoredOnStartup) {
+      restoredOnStartup = true;
+      const saved = sessionTabsStore.Get();
+      if (saved.open.length > 0) {
+        const alreadyOpen = new Set(
+          currentTabs.map((t) => t.sessionId).filter((id): id is string => Boolean(id)),
+        );
+        const listed = new Set(servers.map((s) => s.key));
+        const fallback = defaultServerKey();
+        for (const entry of saved.open) {
+          if (alreadyOpen.has(entry.id)) continue;
+          const srv = listed.has(entry.server) ? entry.server : fallback;
+          Tabs.Open({
+            server: srv,
+            sessionId: entry.id,
+            focus: saved.activeId === entry.id,
+          });
+        }
+        return;
+      }
+    }
+
+    const openSessions: Array<{ server: string; id: string }> = [];
+    let activeId = "";
+    for (const tab of currentTabs) {
+      if (!tab.sessionId) continue;
+      openSessions.push({ server: tab.server || defaultServerKey(), id: tab.sessionId });
+      if (tab.active) activeId = tab.sessionId;
+    }
+    const nextKey = JSON.stringify({ open: openSessions, activeId });
+    if (nextKey !== lastRecordedTabsKey) {
+      lastRecordedTabsKey = nextKey;
+      sessionTabsStore.Set({ open: openSessions, activeId });
+    }
+  }
+
+  task.spawn(async () => {
+    await task.wait(0.3);
+    if (!disposed) syncSessionTabsPersistence();
+  });
+
+  Tabs.Changed.Connect(() => {
+    syncSessionTabsPersistence();
+    redraw();
+  });
+  Servers.Changed.Connect(() => {
+    syncSessionTabsPersistence();
+    redraw();
+  });
+
+  // --- Shared VLC launcher ---
+
+  function launchVlc(rawHref: string, baseDir?: string) {
+    const dir = baseDir || Sessions.Routed()?.directory;
+    const resolved = resolveVlcTarget(rawHref, dir);
+    const program = App.Platform === "macos" ? "open" : "vlc";
+    const args = App.Platform === "macos" ? ["-a", "VLC", resolved] : [resolved];
+    const proc = Process.Spawn({
+      program,
+      args,
+      cwd: dir || undefined,
+      detached: true,
+    });
+    proc.Exited.Once((exit) => {
+      if (exit.error || (exit.code !== undefined && exit.code !== 0)) {
+        Toast.Error("Failed to open in VLC", exit.error || `vlc exited with code ${exit.code}`);
+      }
+    });
+  }
+
+  // --- Shared Copy Markdown helper for messages ---
+
+  async function copyMessageMarkdown(sessionId: string, messageId: string, fallbackText: string) {
+    const res = await Server.RequestAsync<unknown>(
+      "GET",
+      `/api/session/${Server.EncodeUri(sessionId)}/message/${Server.EncodeUri(messageId)}`,
+    );
+    const md = res.ok ? extractMessageMarkdown(res.json, fallbackText) : fallbackText;
+    const out = (md || fallbackText).trim();
+    if (!out) {
+      Toast.Info("Message has no text to copy");
+      return;
+    }
+    System.CopyText(out);
+    Toast.Success("Copied message Markdown");
+  }
+
+  // --- Shared Context Menu for sessions & labels ---
+
+  async function openSessionContextMenu(
+    opts: {
+      x?: number;
+      y?: number;
+      anchorKey?: string;
+      targets: readonly BookmarkedSession[];
+      tabIds?: readonly string[];
+      showOpen?: boolean;
+      showCloseTabs?: boolean;
+      onAfterMutate?: () => void;
+      onRequestNewLabelInline?: (targets: readonly BookmarkedSession[]) => void;
+    },
+  ) {
+    if (opts.targets.length === 0) return;
+    const groups = sortedGroups();
+    const targetIds = new Set(opts.targets.map((s) => s.id));
+    const allDone = opts.targets.every((s) => isSessionDone(s.id));
+
+    const labelChildren: MenuEntry[] = [
+      { id: "label:new", title: "Add to new label…", icon: "plus" },
+    ];
+    if (groups.length > 0) {
+      labelChildren.push({ kind: "separator" });
+      for (const g of groups) {
+        const already = opts.targets.every((s) => g.sessions.some((x) => x.id === s.id));
+        const partial = !already && g.sessions.some((x) => targetIds.has(x.id));
+        labelChildren.push({
+          id: `label:${g.id}`,
+          title: g.name,
+          checked: already,
+          detail: partial ? `• ${g.sessions.length}` : String(g.sessions.length),
+        });
+      }
+    }
+
+    const items: MenuEntry[] = [
+      {
+        kind: "group",
+        title: `${opts.targets.length} ${opts.targets.length === 1 ? "session" : "sessions"}`,
+      },
+      { id: "label:new", title: "Add to new label…", icon: "plus" },
+    ];
+    if (groups.length > 0) {
+      items.push({
+        id: "label:sub",
+        title: "Add to label",
+        icon: "pin",
+        children: labelChildren,
+      });
+    }
+    items.push({ kind: "separator" });
+    if (opts.showOpen) {
+      items.push({
+        id: "action:open",
+        title: opts.targets.length > 1 ? `Open ${opts.targets.length} sessions` : "Open session",
+        icon: "arrow-up-right",
+      });
+    }
+    if (opts.targets.length === 1) {
+      items.push({
+        id: "action:prompts",
+        title: "Inspect prompts",
+        icon: "comment",
+      });
+    }
+    if (opts.showCloseTabs && opts.tabIds && opts.tabIds.length > 0) {
+      items.push({
+        id: "action:closeTabs",
+        title: `Close ${opts.tabIds.length} open tab(s)`,
+        icon: "close",
+      });
+    }
+    items.push({
+      id: "action:done",
+      title: allDone ? "Mark as To be continued" : "Mark as Done",
+      icon: allDone ? "clock" : "circle-check",
+    });
+
+    const picked = await Menu.OpenAsync({
+      anchorKey: opts.anchorKey,
+      x: opts.x,
+      y: opts.y,
+      label: "Session actions",
+      items,
+    });
+    if (!picked) return;
+
+    if (picked === "label:new") {
+      if (opts.onRequestNewLabelInline) {
+        opts.onRequestNewLabelInline(opts.targets);
+      } else {
+        const name = await Dialog.PromptAsync({
+          title: `New label (${opts.targets.length} session${opts.targets.length === 1 ? "" : "s"})`,
+          placeholder: "Label name (e.g. vedAH-svara)",
+          initial: suggestGroupName(opts.targets),
+          confirmLabel: "Save",
+        });
+        if (name && saveNewLabel(name, opts.targets)) {
+          opts.onAfterMutate?.();
+        }
+      }
+      return;
+    }
+
+    if (picked.startsWith("label:")) {
+      const gid = picked.slice("label:".length);
+      addSessionsToLabel(gid, opts.targets);
+      opts.onAfterMutate?.();
+      return;
+    }
+
+    if (picked === "action:open") {
+      openSessionsList(opts.targets, false);
+      opts.onAfterMutate?.();
+      return;
+    }
+
+    if (picked === "action:prompts" && opts.targets.length === 1) {
+      const t = opts.targets[0];
+      openPromptsDialog({ sessionId: t.id, title: t.title, directory: t.directory });
+      return;
+    }
+
+    if (picked === "action:closeTabs" && opts.tabIds) {
+      for (const tid of opts.tabIds) Tabs.Close(tid);
+      opts.onAfterMutate?.();
+      return;
+    }
+
+    if (picked === "action:done") {
+      markSessionsDone(
+        opts.targets.map((s) => s.id),
+        !allDone,
+      );
+      opts.onAfterMutate?.();
+    }
+  }
+
+  // --- Shared Search State (used by both Dialog and Sidebar Explorer) ---
+
+  interface ExplorerController {
+    readonly isDialog: boolean;
+    viewMode: ViewMode;
+    statusFilter: StatusFilter;
+    scopeCurrentDir: boolean;
+    includeArchived: boolean;
+    allMode: "auto" | "expanded" | "collapsed";
+    bookmarkMatchSessions: boolean;
+    showPrompts: boolean;
+    limit: number;
+    items: SessionSearchItem[];
+    total: number;
+    loading: boolean;
+    refreshing: boolean;
+    llmLoading: boolean;
+    llmInfo: { scanned: number; model: string; reasons: Map<string, string> } | null;
+    error: string | null;
+    selectedSessionId: string | null;
+    selectedGroupId: string | null;
+    checkedIds: Set<string>;
+    toggles: Record<string, boolean>;
+    prompts: SessionPromptEntry[];
+    promptsLoading: boolean;
+    inlineBookmarkSessions: BookmarkedSession[] | null;
+    renamingGroupId: string | null;
+    scrollToTreeIndex: number | undefined;
+    readonly searchEditor: Editor;
+    readonly labelFilterEditor: Editor;
+    readonly inlineEditor: Editor;
+    runSearch: (forceSync?: boolean) => Promise<void>;
+    loadPromptsPreview: (forceSync?: boolean) => Promise<void>;
+    findUnfinishedLlm: () => Promise<void>;
+    setViewMode: (next: ViewMode) => void;
+  }
+
+  function createExplorerController(isDialog: boolean): ExplorerController {
+    const searchEditor = isDialog ? ctx.CreateEditor("") : ctx.CreateEditor("");
+    const labelFilterEditor = ctx.CreateEditor("");
+    const inlineEditor = ctx.CreateEditor("");
+
+    let searchSeq = 0;
+    let promptSeq = 0;
+    let debounceId: number | null = null;
+
+    const ctrl: ExplorerController = {
+      isDialog,
+      viewMode: "sessions",
+      statusFilter: "tbc",
+      scopeCurrentDir: false,
+      includeArchived: false,
+      allMode: "auto",
+      bookmarkMatchSessions: false,
+      showPrompts: false,
+      limit: 500,
+      items: [],
+      total: 0,
+      loading: false,
+      refreshing: false,
+      llmLoading: false,
+      llmInfo: null,
+      error: null,
+      selectedSessionId: null,
+      selectedGroupId: null,
+      checkedIds: new Set<string>(),
+      toggles: {},
+      prompts: [],
+      promptsLoading: false,
+      inlineBookmarkSessions: null,
+      renamingGroupId: null,
+      scrollToTreeIndex: undefined,
+      searchEditor,
+      labelFilterEditor,
+      inlineEditor,
+      async runSearch(forceSync = false) {
+        const seq = ++searchSeq;
+        if (forceSync) ctrl.refreshing = true;
+        else ctrl.loading = true;
+        ctrl.error = null;
+        redraw();
+        try {
+          if (forceSync) {
+            await Server.RpcAsync("opencode-san", "refresh", {});
+          }
+          const dir = Sessions.Routed()?.directory;
+          const doneList = doneStore.Get().ids;
+          const onlyIds = ctrl.llmInfo
+            ? [...ctrl.llmInfo.reasons.keys()]
+            : ctrl.statusFilter === "done"
+              ? doneList
+              : undefined;
+          const excludeIds =
+            !ctrl.llmInfo && ctrl.statusFilter === "tbc" ? doneList : undefined;
+          const res = await Server.RpcAsync<SearchSessionsOutput>("opencode-san", "search", {
+            query: searchEditor.Text(),
+            directory: ctrl.scopeCurrentDir && dir ? dir : undefined,
+            includeArchived: ctrl.includeArchived,
+            onlySessionIds: onlyIds,
+            excludeSessionIds: excludeIds,
+            limit: ctrl.limit,
+            offset: 0,
+          });
+          if (seq !== searchSeq) return;
+          if (!res.ok || !res.json) {
+            ctrl.error = res.error || "Search failed";
+          } else {
+            ctrl.items = res.json.items;
+            ctrl.total = res.json.total;
+            if (
+              !ctrl.selectedSessionId ||
+              !ctrl.items.some((i) => i.sessionId === ctrl.selectedSessionId)
+            ) {
+              ctrl.selectedSessionId = ctrl.items[0]?.sessionId ?? null;
+            }
+          }
+        } catch (err) {
+          if (seq === searchSeq) {
+            ctrl.error = err instanceof Error ? err.message : String(err);
+          }
+        } finally {
+          if (seq === searchSeq) {
+            ctrl.loading = false;
+            ctrl.refreshing = false;
+            redraw();
+          }
+        }
+      },
+      async loadPromptsPreview(forceSync = false) {
+        if (!ctrl.showPrompts || !ctrl.selectedSessionId || ctrl.viewMode !== "sessions") {
+          ctrl.prompts = [];
+          redraw();
+          return;
+        }
+        const seq = ++promptSeq;
+        ctrl.promptsLoading = true;
+        redraw();
+        try {
+          if (forceSync) {
+            await Server.RpcAsync("opencode-san", "refresh", {});
+          }
+          const res = await Server.RpcAsync<SessionPromptsOutput>("opencode-san", "prompts", {
+            sessionId: ctrl.selectedSessionId,
+          });
+          if (seq !== promptSeq) return;
+          ctrl.prompts = res.ok && res.json ? res.json.prompts : [];
+        } catch (err) {
+          if (seq === promptSeq) {
+            ctrl.prompts = [];
+            ctrl.error = err instanceof Error ? err.message : String(err);
+          }
+        } finally {
+          if (seq === promptSeq) {
+            ctrl.promptsLoading = false;
+            redraw();
+          }
+        }
+      },
+      async findUnfinishedLlm() {
+        ctrl.llmLoading = true;
+        ctrl.error = null;
+        redraw();
+        try {
+          const dir = Sessions.Routed()?.directory;
+          const res = await Server.RpcAsync<FindUnfinishedOutput>(
+            "opencode-san",
+            "findUnfinished",
+            {
+              excludeSessionIds: doneStore.Get().ids,
+              directory: ctrl.scopeCurrentDir && dir ? dir : undefined,
+              includeArchived: ctrl.includeArchived,
+              limit: 120,
+            },
+          );
+          if (!res.ok || !res.json) {
+            ctrl.error = res.error || "LLM unfinished check failed";
+          } else {
+            const reasons = new Map<string, string>();
+            for (const m of res.json.matches) {
+              reasons.set(m.sessionId, m.reason);
+            }
+            ctrl.llmInfo = {
+              scanned: res.json.scanned,
+              model: res.json.model,
+              reasons,
+            };
+            ctrl.viewMode = "sessions";
+            await ctrl.runSearch(false);
+          }
+        } catch (err) {
+          ctrl.error = err instanceof Error ? err.message : String(err);
+        } finally {
+          ctrl.llmLoading = false;
+          redraw();
+        }
+      },
+      setViewMode(next: ViewMode) {
+        ctrl.checkedIds = new Set<string>();
+        ctrl.viewMode = next;
+        redraw();
+      },
+    };
+
+    searchEditor.Changed.Connect(() => {
+      ctrl.toggles = {};
+      ctrl.limit = 500;
+      if (debounceId !== null) clearTimeout(debounceId);
+      debounceId = setTimeout(() => {
+        debounceId = null;
+        void ctrl.runSearch(false);
+      }, 120);
+    });
+
+    labelFilterEditor.Changed.Connect(() => redraw());
+
+    ctx.Disposing.Connect(() => {
+      if (debounceId !== null) clearTimeout(debounceId);
+    });
+
+    return ctrl;
+  }
+
+  const sidebarCtrl = createExplorerController(false);
+  const dialogCtrl = createExplorerController(true);
+
+  function computeFlatTreeRows(ctrl: ExplorerController): FlatTreeRow[] {
+    const tree = buildDateTree(ctrl.items);
+    const defaultExpanded = new Set<string>();
+    if (tree.length > 0) {
+      const fy = tree[0];
+      defaultExpanded.add(fy.key);
+      if (fy.months.length > 0) {
+        const fm = fy.months[0];
+        defaultExpanded.add(fm.key);
+        for (const d of fm.days.slice(0, 2)) defaultExpanded.add(d.key);
+      }
+    }
+
+    const isOpen = (key: string): boolean => {
+      if (key in ctrl.toggles) return Boolean(ctrl.toggles[key]);
+      if (ctrl.searchEditor.Text().trim().length > 0 || ctrl.llmInfo !== null) return true;
+      if (ctrl.allMode === "expanded") return true;
+      if (ctrl.allMode === "collapsed") return false;
+      return defaultExpanded.has(key);
+    };
+
+    const rows: FlatTreeRow[] = [];
+    for (const y of tree) {
+      const yOpen = isOpen(y.key);
+      rows.push({
+        kind: "year",
+        navId: `node:${y.key}`,
+        nodeKey: y.key,
+        label: `${y.yy}/`,
+        subLabel: y.fullYear,
+        count: y.count,
+        depth: 0,
+        expanded: yOpen,
+      });
+      if (!yOpen) continue;
+
+      for (const m of y.months) {
+        const mOpen = isOpen(m.key);
+        rows.push({
+          kind: "month",
+          navId: `node:${m.key}`,
+          nodeKey: m.key,
+          label: `${m.key}/`,
+          subLabel: m.monthName,
+          count: m.count,
+          depth: 1,
+          expanded: mOpen,
+        });
+        if (!mOpen) continue;
+
+        for (const d of m.days) {
+          const dOpen = isOpen(d.key);
+          rows.push({
+            kind: "day",
+            navId: `node:${d.key}`,
+            nodeKey: d.key,
+            label: d.key,
+            subLabel: d.weekday,
+            count: d.items.length,
+            depth: 2,
+            expanded: dOpen,
+            dayIds: d.items.map((i) => i.sessionId),
+          });
+          if (!dOpen) continue;
+
+          for (const item of d.items) {
+            rows.push({
+              kind: "session",
+              navId: `ses:${item.sessionId}`,
+              depth: 3,
+              item,
+            });
+          }
+        }
+      }
+    }
+
+    if (ctrl.total > ctrl.items.length) {
+      rows.push({
+        kind: "loadMore",
+        navId: "loadMore",
+        depth: 0,
+      });
+    }
+    return rows;
+  }
+
+  // Reveal & highlight focused editor session in the left sidebar explorer
+  let lastRevealedSid: string | null = null;
+  function revealFocusedInSidebar(force = false) {
+    const routed = Sessions.Routed();
+    if (!routed) {
+      lastRevealedSid = null;
+      return;
+    }
+    if (!force && lastRevealedSid === routed.id) return;
+    const item = sidebarCtrl.items.find((i) => i.sessionId === routed.id);
+    if (!item) return;
+    lastRevealedSid = routed.id;
+    const d = new Date(item.timeUpdated || item.timeCreated);
+    const yy = String(d.getFullYear()).slice(-2);
+    const mm = pad2(d.getMonth() + 1);
+    const dd = pad2(d.getDate());
+    sidebarCtrl.toggles[yy] = true;
+    sidebarCtrl.toggles[`${yy}/${mm}`] = true;
+    sidebarCtrl.toggles[`${yy}/${mm}/${dd}`] = true;
+    sidebarCtrl.selectedSessionId = routed.id;
+
+    const rows = computeFlatTreeRows(sidebarCtrl);
+    const idx = rows.findIndex((r) => r.item?.sessionId === routed.id);
+    if (idx >= 0) sidebarCtrl.scrollToTreeIndex = idx;
+    redraw();
+  }
+
+  Sessions.RoutedChanged.Connect(() => {
+    revealFocusedInSidebar(false);
+    redraw();
+  });
+
+  // Initial load for sidebar explorer
+  task.spawn(async () => {
+    await sidebarCtrl.runSearch(false);
+    revealFocusedInSidebar(true);
+  });
+
+  function renderLabelChips(
+    sessionId: string,
+    groupsMap: Map<string, Array<{ id: string; name: string; color: string }>>,
+  ): UiNode[] {
+    const list = groupsMap.get(sessionId);
+    if (!list || list.length === 0) return [];
+    return list.slice(0, 3).map((g) =>
+      ui.badge({
+        text: g.name,
+        variant: "subtle",
+        help: `Label: ${g.name}`,
+        maxW: 96,
+      }),
+    );
+  }
+
+  function renderExplorerBody(view: View, ctrl: ExplorerController, compact: boolean): UiNode {
+    const routedId = Sessions.Routed()?.id ?? null;
+    const openSessionIds = new Set(
+      Tabs.List()
+        .map((t) => t.sessionId)
+        .filter((id): id is string => Boolean(id)),
+    );
+    const groupsMap = groupsBySessionMap();
+    const groups = sortedGroups();
+    const filterQ = ctrl.labelFilterEditor.Text();
+    const filteredGroups = groups.filter((g) =>
+      matchesBookmarkFilter(g, filterQ, ctrl.bookmarkMatchSessions),
+    );
+    const activeGroup =
+      (ctrl.selectedGroupId ? filteredGroups.find((g) => g.id === ctrl.selectedGroupId) : undefined) ??
+      filteredGroups[0];
+
+    const openTabsEntries = Tabs.List()
+      .filter((t) => Boolean(t.sessionId))
+      .map((t) => {
+        const s = Sessions.Get(t.sessionId!, t.server);
+        return {
+          tabId: t.id,
+          active: t.active,
+          session: {
+            server: t.server || defaultServerKey(),
+            id: t.sessionId!,
+            title: (t.title || s?.title || "").trim() || t.sessionId!,
+            directory: t.directory || s?.directory || "",
+          } as BookmarkedSession,
+          model: s?.modelId ? shortModel(`${s.providerId ?? ""}/${s.modelId}`) : "",
+        };
+      });
+
+    const itemTimeMap = new Map<string, number>();
+    for (const it of ctrl.items) {
+      itemTimeMap.set(it.sessionId, it.timeUpdated || it.timeCreated || 0);
+    }
+    const getSessionTs = (s: BookmarkedSession): number => {
+      const live = Sessions.Get(s.id, s.server);
+      const liveTs = live?.updated ?? live?.created ?? 0;
+      return Math.max(liveTs, itemTimeMap.get(s.id) ?? 0);
+    };
+    const sortLabelSessions = (list: readonly BookmarkedSession[]): BookmarkedSession[] =>
+      list
+        .map((s, idx) => ({ s, idx, ts: getSessionTs(s) }))
+        .sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : b.idx - a.idx))
+        .map((x) => x.s);
+
+    const flatRows = ctrl.viewMode === "sessions" ? computeFlatTreeRows(ctrl) : [];
+
+    const version = [
+      changed.Version(),
+      bookmarksStore.Version(),
+      doneStore.Version(),
+      ctrl.searchEditor.Version(),
+      ctrl.labelFilterEditor.Version(),
+      ctrl.inlineEditor.Version(),
+      routedId ?? "",
+      Tabs.List().length,
+      ctrl.viewMode,
+      ctrl.statusFilter,
+      ctrl.scopeCurrentDir,
+      ctrl.includeArchived,
+      ctrl.allMode,
+      ctrl.bookmarkMatchSessions,
+      ctrl.showPrompts,
+      ctrl.loading,
+      ctrl.refreshing,
+      ctrl.llmLoading,
+      ctrl.promptsLoading,
+      ctrl.items.length,
+      ctrl.checkedIds.size,
+      ctrl.selectedSessionId ?? "",
+      ctrl.selectedGroupId ?? "",
+      ctrl.renamingGroupId ?? "",
+      ctrl.inlineBookmarkSessions ? ctrl.inlineBookmarkSessions.length : 0,
+      Object.keys(ctrl.toggles).length,
+      flatRows.length,
+    ].join(":");
+
+    return (
+      view.Memo(`explorer:${ctrl.isDialog ? "dlg" : "side"}`, version, () => {
+      const tabBar = ui.row({ w: "full", align: "center", justify: "between", gap: 6 }, [
+        ui.tabs({
+          value: ctrl.viewMode,
+          size: "small",
+          variant: "pill",
+          items: [
+            { id: "sessions", label: compact ? "Sessions" : "Sessions (YY/MM/DD)", icon: "calendar" },
+            { id: "openTabs", label: `Open (${openTabsEntries.length})`, icon: "sessions-stack" },
+            { id: "bookmarks", label: `Labels (${groups.length})`, icon: "pin" },
+          ],
+          onChange: view.Handler((ev) => {
+            if (ev.value === "sessions" || ev.value === "openTabs" || ev.value === "bookmarks") {
+              ctrl.setViewMode(ev.value);
+            }
+          }),
+        }),
+        ui.button({
+          text: compact ? `Label (${openTabsEntries.length})` : `Label open (${openTabsEntries.length})`,
+          icon: "plus",
+          size: "small",
+          variant: "neutral",
+          onPress: view.Handler(() => {
+            const list = currentOpenBookmarkedSessions();
+            if (list.length === 0) {
+              Toast.Info("No open session tabs to label");
+              return;
+            }
+            ctrl.inlineBookmarkSessions = list;
+            ctrl.inlineEditor.SetText(suggestGroupName(list));
+            redraw();
+            ctrl.inlineEditor.Focus();
+            ctrl.inlineEditor.SelectAll();
+          }),
+        }),
+      ]);
+
+      const inlineBox = ctrl.inlineBookmarkSessions
+        ? ui.frame(
+            {
+              w: "full",
+              direction: "row",
+              align: "center",
+              gap: 6,
+              pad: 6,
+              radius: 6,
+              fill: "status-success-bg",
+              border: "status-success",
+              borderWidth: 1,
+            },
+            [
+              ui.text(`Save ${ctrl.inlineBookmarkSessions.length} session(s):`, {
+                size: 12,
+                weight: "semibold",
+              }),
+              ui.field({
+                editor: ctrl.inlineEditor,
+                grow: 1,
+                size: "small",
+                placeholder: "Label name (e.g. vedAH-svara)",
+                onSubmit: view.Handler((ev) => {
+                  const targets = ctrl.inlineBookmarkSessions;
+                  if (targets && saveNewLabel(ev.text ?? ctrl.inlineEditor.Text(), targets)) {
+                    ctrl.inlineBookmarkSessions = null;
+                    ctrl.checkedIds = new Set<string>();
+                    redraw();
+                  }
+                }),
+              }),
+              ui.button({
+                text: "Save",
+                icon: "check",
+                size: "small",
+                variant: "contrast",
+                onPress: view.Handler(() => {
+                  const targets = ctrl.inlineBookmarkSessions;
+                  if (targets && saveNewLabel(ctrl.inlineEditor.Text(), targets)) {
+                    ctrl.inlineBookmarkSessions = null;
+                    ctrl.checkedIds = new Set<string>();
+                    redraw();
+                  }
+                }),
+              }),
+              ui.button({
+                text: "Cancel",
+                icon: "close",
+                size: "small",
+                variant: "ghost",
+                onPress: view.Handler(() => {
+                  ctrl.inlineBookmarkSessions = null;
+                  redraw();
+                }),
+              }),
+            ],
+          )
+        : null;
+
+      // --- Tab 1: Sessions (YY/MM/DD) ---
+      let bodyNode: UiNode;
+      if (ctrl.viewMode === "sessions") {
+        const curDir = Sessions.Routed()?.directory;
+        const toolbar = ui.col({ w: "full", gap: 6 }, [
+          ui.row({ w: "full", align: "center", gap: 6, wrap: true }, [
+            ui.field({
+              editor: ctrl.searchEditor,
+              grow: 1,
+              minW: 140,
+              size: "small",
+              icon: "magnifying-glass",
+              clearable: true,
+              placeholder: compact
+                ? "Search titles & prompts…"
+                : "Search titles, prompts, folder, or ses_... ID",
+            }),
+            !compact
+              ? ui.button({
+                  text: ctrl.llmInfo ? "Clear LLM" : "Find unfinished (LLM)",
+                  icon: "bolt",
+                  size: "small",
+                  variant: ctrl.llmInfo ? "contrast" : "neutral",
+                  loading: ctrl.llmLoading,
+                  onPress: view.Handler(async () => {
+                    if (ctrl.llmInfo) {
+                      ctrl.llmInfo = null;
+                      await ctrl.runSearch(false);
+                    } else {
+                      await ctrl.findUnfinishedLlm();
+                    }
+                  }),
+                })
+              : null,
+            ui.button({
+              text:
+                ctrl.statusFilter === "tbc"
+                  ? "TBC"
+                  : ctrl.statusFilter === "done"
+                    ? "Done"
+                    : "All",
+              icon: "checklist",
+              size: "small",
+              variant: ctrl.statusFilter === "tbc" ? "contrast" : "neutral",
+              onPress: view.Handler(() => {
+                ctrl.statusFilter =
+                  ctrl.statusFilter === "tbc"
+                    ? "all"
+                    : ctrl.statusFilter === "all"
+                      ? "done"
+                      : "tbc";
+                void ctrl.runSearch(false);
+              }),
+            }),
+            curDir
+              ? ui.button({
+                  text: ctrl.scopeCurrentDir ? "Folder" : "All dirs",
+                  icon: "folder",
+                  size: "small",
+                  variant: ctrl.scopeCurrentDir ? "contrast" : "neutral",
+                  onPress: view.Handler(() => {
+                    ctrl.scopeCurrentDir = !ctrl.scopeCurrentDir;
+                    void ctrl.runSearch(false);
+                  }),
+                })
+              : null,
+            !compact
+              ? ui.button({
+                  text: ctrl.includeArchived ? "Arch: on" : "Arch: off",
+                  icon: "archive",
+                  size: "small",
+                  variant: ctrl.includeArchived ? "contrast" : "neutral",
+                  onPress: view.Handler(() => {
+                    ctrl.includeArchived = !ctrl.includeArchived;
+                    void ctrl.runSearch(false);
+                  }),
+                })
+              : null,
+            ui.iconButton({
+              icon: ctrl.allMode === "expanded" ? "collapse" : "expand",
+              help: ctrl.allMode === "expanded" ? "Collapse all" : "Expand all",
+              size: "small",
+              variant: "ghost",
+              onPress: view.Handler(() => {
+                ctrl.toggles = {};
+                ctrl.allMode = ctrl.allMode === "expanded" ? "collapsed" : "expanded";
+                redraw();
+              }),
+            }),
+            ui.iconButton({
+              icon: "refresh",
+              help: "Force refresh index",
+              size: "small",
+              variant: "ghost",
+              disabled: ctrl.refreshing,
+              onPress: view.Handler(() => void ctrl.runSearch(true)),
+            }),
+          ]),
+          ctrl.checkedIds.size > 0
+            ? ui.frame(
+                {
+                  w: "full",
+                  direction: "row",
+                  align: "center",
+                  gap: 6,
+                  pad: 6,
+                  radius: 6,
+                  fill: "accent-subtle",
+                  border: "accent",
+                  borderWidth: 1,
+                },
+                [
+                  ui.text(`${ctrl.checkedIds.size} selected`, { size: 12, weight: "semibold" }),
+                  ui.button({
+                    text: "Label…",
+                    icon: "pin",
+                    size: "small",
+                    variant: "contrast",
+                    onPress: view.Handler(() => {
+                      const list = ctrl.items
+                        .filter((i) => ctrl.checkedIds.has(i.sessionId))
+                        .map((i) => ({
+                          server: defaultServerKey(),
+                          id: i.sessionId,
+                          title: i.title,
+                          directory: i.directory,
+                        }));
+                      if (list.length > 0) {
+                        ctrl.inlineBookmarkSessions = list;
+                        ctrl.inlineEditor.SetText(suggestGroupName(list));
+                        redraw();
+                        ctrl.inlineEditor.Focus();
+                      }
+                    }),
+                  }),
+                  ui.button({
+                    text: "Open",
+                    icon: "arrow-up-right",
+                    size: "small",
+                    variant: "neutral",
+                    onPress: view.Handler(() => {
+                      const list = ctrl.items
+                        .filter((i) => ctrl.checkedIds.has(i.sessionId))
+                        .map((i) => ({ id: i.sessionId }));
+                      openSessionsList(list, false);
+                      if (ctrl.isDialog) Dialog.Close();
+                    }),
+                  }),
+                  ui.button({
+                    text: "Done",
+                    icon: "circle-check",
+                    size: "small",
+                    variant: "ghost",
+                    onPress: view.Handler(() => {
+                      markSessionsDone([...ctrl.checkedIds], true);
+                      ctrl.checkedIds = new Set<string>();
+                      void ctrl.runSearch(false);
+                    }),
+                  }),
+                  ui.button({
+                    text: "Clear",
+                    icon: "close-small",
+                    size: "small",
+                    variant: "ghost",
+                    onPress: view.Handler(() => {
+                      ctrl.checkedIds = new Set<string>();
+                      redraw();
+                    }),
+                  }),
+                ],
+              )
+            : null,
+        ]);
+
+        const listArea =
+          ctrl.loading && ctrl.items.length === 0
+            ? ui.col({ w: "full", h: "full", align: "center", justify: "center", pad: 24 }, [
+                ui.loader({ size: 20 }),
+              ])
+            : flatRows.length === 0
+              ? ui.col({ w: "full", h: "full", align: "center", justify: "center", pad: 24 }, [
+                  ui.text(ctrl.error ? `Error: ${ctrl.error}` : "No matching sessions.", {
+                    color: "text-weak",
+                    size: 13,
+                  }),
+                ])
+              : ui.virtualList({
+                  w: "full",
+                  h: "full",
+                  grow: 1,
+                  shrink: true,
+                  count: flatRows.length,
+                  estimatedRowHeight: compact ? 38 : 42,
+                  gap: 2,
+                  version: `${version}:${flatRows.length}`,
+                  scrollToIndex: ctrl.scrollToTreeIndex,
+                  rowKey: (idx) => flatRows[idx]?.navId ?? String(idx),
+                  renderRow: (idx) => {
+                    const r = flatRows[idx];
+                    if (!r) return ui.box({});
+                    if (r.kind === "loadMore") {
+                      return ui.row({ w: "full", justify: "center", py: 6 }, [
+                        ui.button({
+                          text: `Load 500 more (${ctrl.total - ctrl.items.length} remaining)`,
+                          icon: "arrow-down-to-line",
+                          size: "small",
+                          variant: "neutral",
+                          onPress: view.Handler(() => {
+                            ctrl.limit += 500;
+                            void ctrl.runSearch(false);
+                          }),
+                        }),
+                      ]);
+                    }
+                    if (r.kind !== "session") {
+                      return ui.row(
+                        {
+                          w: "full",
+                          align: "center",
+                          gap: 5,
+                          pl: r.depth * 10 + 4,
+                          pr: 6,
+                          py: 2,
+                          radius: 5,
+                          hover: "surface-hover",
+                          onPress: view.Handler(() => {
+                            if (r.nodeKey) {
+                              ctrl.toggles[r.nodeKey] = !r.expanded;
+                              redraw();
+                            }
+                          }),
+                        },
+                        [
+                          ui.icon(r.expanded ? "chevron-down" : "chevron-right", {
+                            size: 12,
+                            color: "icon-weak",
+                          }),
+                          ui.text(r.label ?? "", { mono: true, size: 12, weight: "semibold" }),
+                          ui.text(r.subLabel ?? "", { size: 11, color: "text-weak" }),
+                          ui.spacer(),
+                          ui.text(String(r.count ?? 0), {
+                            size: 11,
+                            tabular: true,
+                            color: "text-faint",
+                          }),
+                        ],
+                      );
+                    }
+
+                    const item = r.item!;
+                    const isFocused = routedId === item.sessionId;
+                    const isOpenTab = openSessionIds.has(item.sessionId);
+                    const isSelected = ctrl.selectedSessionId === item.sessionId;
+                    const isChecked = ctrl.checkedIds.has(item.sessionId);
+                    const done = isSessionDone(item.sessionId);
+                    const rowAnchorKey = `row:${ctrl.isDialog ? "dlg" : "side"}:${item.sessionId}`;
+                    const chips = renderLabelChips(item.sessionId, groupsMap);
+                    const modelLabel = shortModel(item.lastModel);
+                    const showSnippet = Boolean(item.snippet && ctrl.searchEditor.Text().trim());
+
+                    return ui.frame(
+                      {
+                        key: rowAnchorKey,
+                        direction: "row",
+                        w: "full",
+                        align: "center",
+                        gap: 4,
+                        ml: r.depth * 8,
+                        px: 5,
+                        py: 2,
+                        radius: 6,
+                        fill: isChecked
+                          ? "accent-subtle"
+                          : isSelected || isFocused
+                            ? "surface-selected"
+                            : undefined,
+                        hover: "surface-hover",
+                        border: isChecked ? "accent" : isFocused ? "border-base" : undefined,
+                        borderWidth: isChecked || isFocused ? 1 : undefined,
+                        onContextMenu: view.Handler((ev) => {
+                          const clicked: BookmarkedSession = {
+                            server: defaultServerKey(),
+                            id: item.sessionId,
+                            title: item.title,
+                            directory: item.directory,
+                          };
+                          const targets =
+                            ctrl.checkedIds.size > 0 && ctrl.checkedIds.has(item.sessionId)
+                              ? ctrl.items
+                                  .filter((i) => ctrl.checkedIds.has(i.sessionId))
+                                  .map((i) => ({
+                                    server: defaultServerKey(),
+                                    id: i.sessionId,
+                                    title: i.title,
+                                    directory: i.directory,
+                                  }))
+                              : [clicked];
+                          void openSessionContextMenu({
+                            x: ev.x,
+                            y: ev.y,
+                            targets,
+                            showOpen: true,
+                            onAfterMutate: () => {
+                              ctrl.checkedIds = new Set<string>();
+                              redraw();
+                            },
+                            onRequestNewLabelInline: (t) => {
+                              ctrl.inlineBookmarkSessions = [...t];
+                              ctrl.inlineEditor.SetText(suggestGroupName(t));
+                              redraw();
+                              ctrl.inlineEditor.Focus();
+                            },
+                          });
+                        }),
+                      },
+                      [
+                        ui.checkbox({
+                          text: "",
+                          checked: isChecked,
+                          onChange: view.Handler((ev) => {
+                            const next = new Set(ctrl.checkedIds);
+                            if (ev.checked) next.add(item.sessionId);
+                            else next.delete(item.sessionId);
+                            ctrl.checkedIds = next;
+                            redraw();
+                          }),
+                        }),
+                        ui.col(
+                          {
+                            grow: 1,
+                            shrink: true,
+                            gap: 1,
+                            onPress: view.Handler(() => {
+                              ctrl.selectedSessionId = item.sessionId;
+                              if (ctrl.isDialog && ctrl.showPrompts) {
+                                void ctrl.loadPromptsPreview(false);
+                                return;
+                              }
+                              openSessionsList([{ id: item.sessionId }], false);
+                              if (ctrl.isDialog) Dialog.Close();
+                              redraw();
+                            }),
+                          },
+                          [
+                            ui.row({ w: "full", align: "center", gap: 5 }, [
+                              isFocused
+                                ? ui.icon("status-active", { size: 12, color: "accent" })
+                                : isOpenTab
+                                  ? ui.icon("eye", { size: 12, color: "text-interactive" })
+                                  : null,
+                              ui.text(item.title, {
+                                size: 12,
+                                weight: "medium",
+                                truncate: true,
+                                grow: 1,
+                                shrink: true,
+                              }),
+                              ui.text(formatDate(item.timeUpdated), {
+                                size: 11,
+                                tabular: true,
+                                color: "text-faint",
+                              }),
+                            ]),
+                            ui.row({ w: "full", align: "center", gap: 4, clip: true }, [
+                              ...chips,
+                              ui.text(shortDir(item.directory), {
+                                mono: true,
+                                size: 10,
+                                color: "text-weak",
+                                truncate: true,
+                                shrink: true,
+                              }),
+                              modelLabel
+                                ? ui.badge({ text: modelLabel, mono: true, variant: "subtle" })
+                                : null,
+                              ui.badge({ text: `${item.promptCount}p`, variant: "subtle" }),
+                            ]),
+                            showSnippet
+                              ? ui.text(item.snippet, {
+                                  size: 11,
+                                  color: "text-weak",
+                                  maxLines: 1,
+                                  truncate: true,
+                                })
+                              : null,
+                          ],
+                        ),
+                        ui.button({
+                          text: done ? "Done" : "TBC",
+                          icon: done ? "circle-check" : "clock",
+                          size: "small",
+                          variant: done ? "primary" : "ghost",
+                          onPress: view.Handler(() => {
+                            markSessionsDone([item.sessionId], !done);
+                            if (ctrl.statusFilter !== "all") void ctrl.runSearch(false);
+                          }),
+                        }),
+                      ],
+                    );
+                  },
+                });
+
+        const promptPreviewNode =
+          !compact && ctrl.showPrompts
+            ? ui.col(
+                {
+                  w: "full",
+                  h: "full",
+                  gap: 6,
+                  pl: 10,
+                  minW: 0,
+                  shrink: true,
+                },
+                [
+                  ui.row({ w: "full", align: "center", justify: "between", gap: 6 }, [
+                    ui.text(
+                      ctrl.items.find((i) => i.sessionId === ctrl.selectedSessionId)?.title ??
+                        "Prompts",
+                      { size: 12, weight: "semibold", truncate: true, grow: 1, shrink: true },
+                    ),
+                    ui.iconButton({
+                      icon: "refresh",
+                      help: "Refresh prompts preview",
+                      size: "small",
+                      variant: "ghost",
+                      disabled: ctrl.promptsLoading,
+                      onPress: view.Handler(() => void ctrl.loadPromptsPreview(true)),
+                    }),
+                  ]),
+                  ctrl.promptsLoading
+                    ? ui.col({ w: "full", h: "full", align: "center", justify: "center" }, [
+                        ui.loader({ size: 16 }),
+                      ])
+                    : ctrl.prompts.length === 0
+                      ? ui.text("No user prompts recorded.", { color: "text-weak", size: 12 })
+                      : ui.virtualList({
+                          w: "full",
+                          h: "full",
+                          grow: 1,
+                          shrink: true,
+                          count: ctrl.prompts.length,
+                          estimatedRowHeight: 72,
+                          gap: 6,
+                          version: `${ctrl.selectedSessionId}:${ctrl.prompts.length}`,
+                          renderRow: (i) => {
+                            const p = ctrl.prompts[i];
+                            return ui.frame(
+                              {
+                                w: "full",
+                                pad: 8,
+                                gap: 4,
+                                radius: 6,
+                                fill: "surface-1",
+                                border: "border-weak",
+                                borderWidth: 1,
+                              },
+                              [
+                                ui.text(formatDate(p.timeCreated), {
+                                  size: 11,
+                                  color: "text-faint",
+                                }),
+                                ui.text(p.text, { size: 12, wrap: true, selectable: true }),
+                              ],
+                            );
+                          },
+                        }),
+                ],
+              )
+            : null;
+
+        bodyNode = ui.col({ w: "full", h: "full", grow: 1, shrink: true, minH: 0, gap: 6 }, [
+          toolbar,
+          promptPreviewNode
+            ? ui.splitPane(
+                { w: "full", h: "full", grow: 1, shrink: true, size: 500, minSize: 260 },
+                [listArea, promptPreviewNode],
+              )
+            : listArea,
+        ]);
+      } else if (ctrl.viewMode === "openTabs") {
+        // --- Tab 2: Open tabs ---
+        const allOpenChecked =
+          openTabsEntries.length > 0 &&
+          openTabsEntries.every((e) => ctrl.checkedIds.has(e.session.id));
+        bodyNode = ui.col({ w: "full", h: "full", grow: 1, shrink: true, minH: 0, gap: 6 }, [
+          ui.row({ w: "full", align: "center", justify: "between", gap: 6 }, [
+            ui.text("Select & right-click to label or close open tabs.", {
+              size: 11,
+              color: "text-weak",
+            }),
+            openTabsEntries.length > 0
+              ? ui.button({
+                  text: allOpenChecked ? "Unselect all" : "Select all",
+                  icon: "checklist",
+                  size: "small",
+                  variant: "ghost",
+                  onPress: view.Handler(() => {
+                    ctrl.checkedIds = allOpenChecked
+                      ? new Set<string>()
+                      : new Set(openTabsEntries.map((e) => e.session.id));
+                    redraw();
+                  }),
+                })
+              : null,
+          ]),
+          ctrl.checkedIds.size > 0
+            ? ui.frame(
+                {
+                  w: "full",
+                  direction: "row",
+                  align: "center",
+                  gap: 6,
+                  pad: 6,
+                  radius: 6,
+                  fill: "accent-subtle",
+                  border: "accent",
+                  borderWidth: 1,
+                },
+                [
+                  ui.text(`${ctrl.checkedIds.size} selected`, { size: 12, weight: "semibold" }),
+                  ui.button({
+                    text: "Label…",
+                    icon: "pin",
+                    size: "small",
+                    variant: "contrast",
+                    onPress: view.Handler(() => {
+                      const list = openTabsEntries
+                        .filter((e) => ctrl.checkedIds.has(e.session.id))
+                        .map((e) => e.session);
+                      if (list.length > 0) {
+                        ctrl.inlineBookmarkSessions = list;
+                        ctrl.inlineEditor.SetText(suggestGroupName(list));
+                        redraw();
+                        ctrl.inlineEditor.Focus();
+                      }
+                    }),
+                  }),
+                  ui.button({
+                    text: "Close tabs",
+                    icon: "close",
+                    size: "small",
+                    variant: "danger",
+                    onPress: view.Handler(() => {
+                      for (const e of openTabsEntries) {
+                        if (ctrl.checkedIds.has(e.session.id)) Tabs.Close(e.tabId);
+                      }
+                      ctrl.checkedIds = new Set<string>();
+                      redraw();
+                    }),
+                  }),
+                  ui.button({
+                    text: "Clear",
+                    icon: "close-small",
+                    size: "small",
+                    variant: "ghost",
+                    onPress: view.Handler(() => {
+                      ctrl.checkedIds = new Set<string>();
+                      redraw();
+                    }),
+                  }),
+                ],
+              )
+            : null,
+          openTabsEntries.length === 0
+            ? ui.col({ w: "full", h: "full", align: "center", justify: "center", pad: 24 }, [
+                ui.text("No session tabs currently open.", { color: "text-weak", size: 13 }),
+              ])
+            : ui.virtualList({
+                w: "full",
+                h: "full",
+                grow: 1,
+                shrink: true,
+                count: openTabsEntries.length,
+                estimatedRowHeight: 40,
+                gap: 2,
+                version: `${version}:open:${openTabsEntries.length}`,
+                renderRow: (i) => {
+                  const entry = openTabsEntries[i];
+                  const isChecked = ctrl.checkedIds.has(entry.session.id);
+                  const done = isSessionDone(entry.session.id);
+                  const chips = renderLabelChips(entry.session.id, groupsMap);
+                  return ui.frame(
+                    {
+                      direction: "row",
+                      w: "full",
+                      align: "center",
+                      gap: 4,
+                      px: 6,
+                      py: 3,
+                      radius: 6,
+                      fill: isChecked
+                        ? "accent-subtle"
+                        : entry.active
+                          ? "surface-selected"
+                          : undefined,
+                      hover: "surface-hover",
+                      onContextMenu: view.Handler((ev) => {
+                        const targets =
+                          ctrl.checkedIds.size > 0 && ctrl.checkedIds.has(entry.session.id)
+                            ? openTabsEntries
+                                .filter((e) => ctrl.checkedIds.has(e.session.id))
+                                .map((e) => e.session)
+                            : [entry.session];
+                        const tabIds =
+                          ctrl.checkedIds.size > 0 && ctrl.checkedIds.has(entry.session.id)
+                            ? openTabsEntries
+                                .filter((e) => ctrl.checkedIds.has(e.session.id))
+                                .map((e) => e.tabId)
+                            : [entry.tabId];
+                        void openSessionContextMenu({
+                          x: ev.x,
+                          y: ev.y,
+                          targets,
+                          tabIds,
+                          showCloseTabs: true,
+                          onAfterMutate: () => {
+                            ctrl.checkedIds = new Set<string>();
+                            redraw();
+                          },
+                          onRequestNewLabelInline: (t) => {
+                            ctrl.inlineBookmarkSessions = [...t];
+                            ctrl.inlineEditor.SetText(suggestGroupName(t));
+                            redraw();
+                            ctrl.inlineEditor.Focus();
+                          },
+                        });
+                      }),
+                    },
+                    [
+                      ui.checkbox({
+                        text: "",
+                        checked: isChecked,
+                        onChange: view.Handler((ev) => {
+                          const next = new Set(ctrl.checkedIds);
+                          if (ev.checked) next.add(entry.session.id);
+                          else next.delete(entry.session.id);
+                          ctrl.checkedIds = next;
+                          redraw();
+                        }),
+                      }),
+                      ui.col(
+                        {
+                          grow: 1,
+                          shrink: true,
+                          gap: 1,
+                          onPress: view.Handler(() => {
+                            Tabs.Focus(entry.tabId);
+                            if (ctrl.isDialog) Dialog.Close();
+                          }),
+                        },
+                        [
+                          ui.row({ w: "full", align: "center", gap: 5 }, [
+                            entry.active
+                              ? ui.icon("status-active", { size: 12, color: "accent" })
+                              : null,
+                            ui.text(entry.session.title, {
+                              size: 12,
+                              weight: "medium",
+                              truncate: true,
+                              grow: 1,
+                              shrink: true,
+                            }),
+                          ]),
+                          ui.row({ w: "full", align: "center", gap: 4, clip: true }, [
+                            ...chips,
+                            ui.text(shortDir(entry.session.directory), {
+                              mono: true,
+                              size: 10,
+                              color: "text-weak",
+                              truncate: true,
+                              shrink: true,
+                            }),
+                            entry.active ? ui.badge({ text: "current", variant: "accent" }) : null,
+                            entry.model
+                              ? ui.badge({ text: entry.model, mono: true, variant: "subtle" })
+                              : null,
+                          ]),
+                        ],
+                      ),
+                      ui.button({
+                        text: done ? "Done" : "TBC",
+                        icon: done ? "circle-check" : "clock",
+                        size: "small",
+                        variant: done ? "primary" : "ghost",
+                        onPress: view.Handler(() => markSessionsDone([entry.session.id], !done)),
+                      }),
+                    ],
+                  );
+                },
+              }),
+        ]);
+      } else {
+        // --- Tab 3: Labels ---
+        bodyNode = ui.col({ w: "full", h: "full", grow: 1, shrink: true, minH: 0, gap: 6 }, [
+          ui.row({ w: "full", align: "center", gap: 6, wrap: true }, [
+            ui.field({
+              editor: ctrl.labelFilterEditor,
+              grow: 1,
+              minW: 140,
+              size: "small",
+              icon: "magnifying-glass",
+              clearable: true,
+              placeholder: "Filter labels by words in title…",
+            }),
+            ui.button({
+              text: ctrl.bookmarkMatchSessions ? "Title + sessions" : "Title only",
+              icon: "magnifying-glass",
+              size: "small",
+              variant: ctrl.bookmarkMatchSessions ? "contrast" : "neutral",
+              onPress: view.Handler(() => {
+                ctrl.bookmarkMatchSessions = !ctrl.bookmarkMatchSessions;
+                redraw();
+              }),
+            }),
+            filterQ.trim().length > 0
+              ? ui.button({
+                  text: "Clear",
+                  icon: "close",
+                  size: "small",
+                  variant: "ghost",
+                  onPress: view.Handler(() => {
+                    ctrl.labelFilterEditor.SetText("");
+                    redraw();
+                  }),
+                })
+              : null,
+          ]),
+          filteredGroups.length === 0
+            ? ui.col({ w: "full", h: "full", align: "center", justify: "center", pad: 24 }, [
+                ui.text(
+                  groups.length === 0
+                    ? 'No labels yet. Click "Label" above, or right-click sessions.'
+                    : `No labels match "${filterQ.trim()}".`,
+                  { color: "text-weak", size: 13 },
+                ),
+              ])
+            : ui.virtualList({
+                w: "full",
+                h: "full",
+                grow: 1,
+                shrink: true,
+                count: filteredGroups.length,
+                estimatedRowHeight: 110,
+                gap: 8,
+                version: `${version}:labels:${filteredGroups.length}`,
+                renderRow: (i) => {
+                  const grp = filteredGroups[i];
+                  const isActiveGrp = activeGroup?.id === grp.id;
+                  const openCount = grp.sessions.filter((s) => openSessionIds.has(s.id)).length;
+                  const orderedSessions = sortLabelSessions(grp.sessions);
+
+                  return ui.frame(
+                    {
+                      w: "full",
+                      pad: 10,
+                      gap: 6,
+                      radius: 8,
+                      fill: isActiveGrp ? "surface-2" : "surface-1",
+                      border: isActiveGrp ? "accent" : "border-weak",
+                      borderWidth: 1,
+                    },
+                    [
+                      ui.row({ w: "full", align: "center", justify: "between", gap: 6, wrap: true }, [
+                        ui.row({ align: "center", gap: 6, shrink: true }, [
+                          ui.frame({
+                            w: 14,
+                            h: 14,
+                            radius: 7,
+                            fill: ui.hex(colorHex(grp.color)),
+                            help: "Cycle label color",
+                            onPress: view.Handler(() => cycleLabelColor(grp.id)),
+                          }),
+                          ui.text(grp.name, { size: 13, weight: "semibold", truncate: true }),
+                          ui.badge({ text: String(grp.sessions.length), variant: "subtle" }),
+                          grp.updatedAt
+                            ? ui.text(formatDateTime(grp.updatedAt), {
+                                size: 11,
+                                tabular: true,
+                                color: "text-faint",
+                              })
+                            : null,
+                        ]),
+                        ui.row({ align: "center", gap: 4, wrap: true }, [
+                          ui.button({
+                            text: "Open",
+                            icon: "arrow-up-right",
+                            size: "small",
+                            variant: "contrast",
+                            onPress: view.Handler(() => {
+                              openSessionsList(grp.sessions, false);
+                              if (ctrl.isDialog) Dialog.Close();
+                            }),
+                          }),
+                          !compact
+                            ? ui.button({
+                                text: "Replace",
+                                icon: "repeat",
+                                size: "small",
+                                variant: "neutral",
+                                onPress: view.Handler(() => {
+                                  openSessionsList(grp.sessions, true);
+                                  if (ctrl.isDialog) Dialog.Close();
+                                }),
+                              })
+                            : null,
+                          ui.button({
+                            text: `Close (${openCount})`,
+                            icon: "close",
+                            size: "small",
+                            variant: "neutral",
+                            disabled: openCount === 0,
+                            onPress: view.Handler(() => closeLabelTabs(grp)),
+                          }),
+                          ui.button({
+                            text: "Add open",
+                            icon: "plus",
+                            size: "small",
+                            variant: "ghost",
+                            onPress: view.Handler(() =>
+                              addSessionsToLabel(grp.id, currentOpenBookmarkedSessions()),
+                            ),
+                          }),
+                          ui.button({
+                            text: "Rename",
+                            icon: "pencil-line",
+                            size: "small",
+                            variant: "ghost",
+                            onPress: view.Handler(() => {
+                              ctrl.renamingGroupId = grp.id;
+                              ctrl.inlineEditor.SetText(grp.name);
+                              redraw();
+                              ctrl.inlineEditor.Focus();
+                            }),
+                          }),
+                          ui.button({
+                            text: "Delete",
+                            icon: "trash",
+                            size: "small",
+                            variant: "danger",
+                            onPress: view.Handler(() => deleteLabel(grp.id)),
+                          }),
+                        ]),
+                      ]),
+                      ctrl.renamingGroupId === grp.id
+                        ? ui.row({ w: "full", align: "center", gap: 6 }, [
+                            ui.field({
+                              editor: ctrl.inlineEditor,
+                              grow: 1,
+                              size: "small",
+                              placeholder: "New label name",
+                              onSubmit: view.Handler((ev) => {
+                                renameLabel(grp.id, ev.text ?? ctrl.inlineEditor.Text());
+                                ctrl.renamingGroupId = null;
+                                redraw();
+                              }),
+                            }),
+                            ui.button({
+                              text: "Save",
+                              icon: "check",
+                              size: "small",
+                              variant: "contrast",
+                              onPress: view.Handler(() => {
+                                renameLabel(grp.id, ctrl.inlineEditor.Text());
+                                ctrl.renamingGroupId = null;
+                                redraw();
+                              }),
+                            }),
+                            ui.button({
+                              text: "Cancel",
+                              icon: "close",
+                              size: "small",
+                              variant: "ghost",
+                              onPress: view.Handler(() => {
+                                ctrl.renamingGroupId = null;
+                                redraw();
+                              }),
+                            }),
+                          ])
+                        : null,
+                      ui.col(
+                        { w: "full", pl: 10, gap: 2 },
+                        orderedSessions.map((s) => {
+                          const ts = getSessionTs(s);
+                          return ui.frame(
+                            {
+                              direction: "row",
+                              w: "full",
+                              align: "center",
+                              gap: 6,
+                              px: 6,
+                              py: 2,
+                              radius: 5,
+                              hover: "surface-hover",
+                              onContextMenu: view.Handler((ev) => {
+                                void openSessionContextMenu({
+                                  x: ev.x,
+                                  y: ev.y,
+                                  targets: [s],
+                                  showOpen: true,
+                                });
+                              }),
+                            },
+                            [
+                              ui.row(
+                                {
+                                  grow: 1,
+                                  shrink: true,
+                                  align: "center",
+                                  gap: 6,
+                                  onPress: view.Handler(() => {
+                                    openSessionsList([s], false);
+                                    if (ctrl.isDialog) Dialog.Close();
+                                  }),
+                                },
+                                [
+                                  ui.text(s.title, {
+                                    size: 12,
+                                    weight: "medium",
+                                    truncate: true,
+                                    shrink: true,
+                                  }),
+                                  ui.text(shortDir(s.directory), {
+                                    mono: true,
+                                    size: 10,
+                                    color: "text-weak",
+                                    truncate: true,
+                                    shrink: true,
+                                  }),
+                                  ui.spacer(),
+                                  ts > 0
+                                    ? ui.text(formatDateTime(ts), {
+                                        size: 11,
+                                        tabular: true,
+                                        color: "text-faint",
+                                      })
+                                    : null,
+                                ],
+                              ),
+                              ui.iconButton({
+                                icon: "close-small",
+                                help: "Remove from label",
+                                size: "small",
+                                variant: "ghost",
+                                onPress: view.Handler(() => removeSessionFromLabel(grp.id, s.id)),
+                              }),
+                            ],
+                          );
+                        }),
+                      ),
+                    ],
+                  );
+                },
+              }),
+        ]);
+      }
+
+      return ui.col({ w: "full", h: "full", grow: 1, shrink: true, minH: 0, gap: 6 }, [
+        tabBar,
+        inlineBox,
+        bodyNode,
+      ]);
+    }) ?? ui.box({})
+    );
+  }
+
+  // --- Dialog 1: Full Explorer (Ctrl+Shift+K / Ctrl+Shift+B) ---
+
+  function openExplorerDialog(initialView: ViewMode = "sessions", initialQuery?: string) {
+    dialogCtrl.viewMode = initialView;
+    if (initialQuery !== undefined) {
+      dialogCtrl.searchEditor.SetText(initialQuery);
+    }
+    Dialog.Open("explorer", {});
+    void dialogCtrl.runSearch(false);
+    if (initialView === "sessions") dialogCtrl.searchEditor.Focus();
+    else if (initialView === "bookmarks") dialogCtrl.labelFilterEditor.Focus();
+  }
+
+  ctx.AddDialog({
+    id: "explorer",
+    title: "All sessions, prompts & labels",
+    size: "x-large",
+    render: (view) =>
+      ui.frame(
+        {
+          w: "full",
+          h: "full",
+          direction: "col",
+          pad: 12,
+          gap: 8,
+          keys: ["ctrl+tab", "ctrl+shift+tab"],
+          onKey: view.Handler((ev) => {
+            if (ev.keyName === "ctrl+tab" || ev.keyName === "ctrl+shift+tab") {
+              const order: readonly ViewMode[] = ["sessions", "openTabs", "bookmarks"];
+              const idx = order.indexOf(dialogCtrl.viewMode);
+              const delta = ev.keyName === "ctrl+shift+tab" ? -1 : 1;
+              dialogCtrl.setViewMode(order[(idx + delta + order.length) % order.length]);
+            }
+          }),
+        },
+        [
+          ui.dialogHeader({
+            title: "All sessions, prompts & labels",
+            description:
+              "Browse YY/MM/DD history, mark Done/TBC, find unfinished sessions, and manage Chrome-style labels.",
+          }),
+          renderExplorerBody(view, dialogCtrl, false),
+          ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
+            ui.text("Ctrl+Tab switch tabs · Right-click to label · Esc close", {
+              size: 11,
+              color: "text-faint",
+            }),
+            ui.row({ align: "center", gap: 6 }, [
+              dialogCtrl.viewMode === "sessions"
+                ? ui.button({
+                    text: dialogCtrl.showPrompts ? "Hide prompts" : "Inspect prompts",
+                    icon: "comment",
+                    size: "small",
+                    variant: dialogCtrl.showPrompts ? "contrast" : "ghost",
+                    onPress: view.Handler(() => {
+                      dialogCtrl.showPrompts = !dialogCtrl.showPrompts;
+                      if (dialogCtrl.showPrompts) void dialogCtrl.loadPromptsPreview(false);
+                      redraw();
+                    }),
+                  })
+                : null,
+              ui.button({
+                text: "Close",
+                icon: "close",
+                size: "small",
+                variant: "neutral",
+                onPress: view.Handler(() => Dialog.Close()),
+              }),
+            ]),
+          ]),
+        ],
+      ),
+  });
+
+  // --- Dialog 2: Inspect Session Prompts (Alt+I) ---
+
+  const promptsFilterEditor = ctx.CreateEditor("");
+  promptsFilterEditor.Changed.Connect(() => redraw());
+
+  const promptsState = {
+    sessionId: "",
+    title: "",
+    directory: "",
+    prompts: [] as SessionPromptEntry[],
+    loading: false,
+    error: null as string | null,
+  };
+
+  async function loadSessionPrompts(sessionId: string, forceSync: boolean) {
+    promptsState.loading = true;
+    promptsState.error = null;
+    redraw();
+    try {
+      if (forceSync) {
+        await Server.RpcAsync("opencode-san", "refresh", {});
+      }
+      const res = await Server.RpcAsync<SessionPromptsOutput>("opencode-san", "prompts", {
+        sessionId,
+      });
+      if (!res.ok || !res.json) {
+        promptsState.error = res.error || "Failed to load prompts";
+      } else {
+        promptsState.prompts = res.json.prompts;
+      }
+    } catch (err) {
+      promptsState.error = err instanceof Error ? err.message : String(err);
+    } finally {
+      promptsState.loading = false;
+      redraw();
+    }
+  }
+
+  function openPromptsDialog(target?: { sessionId: string; title?: string; directory?: string }) {
+    const routed = Sessions.Routed();
+    const sid = target?.sessionId || routed?.id;
+    if (!sid) {
+      Toast.Info("No active session to inspect");
+      return;
+    }
+    const info = Sessions.Get(sid);
+    promptsState.sessionId = sid;
+    promptsState.title = target?.title || info?.title || sid;
+    promptsState.directory = target?.directory || info?.directory || "";
+    promptsState.prompts = [];
+    promptsFilterEditor.SetText("");
+    Dialog.Open("prompts", {});
+    promptsFilterEditor.Focus();
+    void loadSessionPrompts(sid, false);
+  }
+
+  ctx.AddDialog({
+    id: "prompts",
+    title: "Session prompts",
+    size: "large",
+    render: (view) => {
+      const version = [
+        changed.Version(),
+        doneStore.Version(),
+        promptsFilterEditor.Version(),
+        promptsState.sessionId,
+        promptsState.loading,
+        promptsState.prompts.length,
+        promptsState.error ?? "",
+      ].join(":");
+
+      return view.Memo("prompts-dialog", version, () => {
+        const q = promptsFilterEditor.Text().trim().toLowerCase();
+        const filtered = q
+          ? promptsState.prompts.filter((p) => p.text.toLowerCase().includes(q))
+          : promptsState.prompts;
+        const done = isSessionDone(promptsState.sessionId);
+
+        return ui.col({ w: "full", h: "full", pad: 12, gap: 8 }, [
+          ui.dialogHeader({
+            title: `Prompts: ${promptsState.title}`,
+            description: promptsState.directory
+              ? `${shortDir(promptsState.directory)} · ${promptsState.sessionId}`
+              : promptsState.sessionId,
+          }),
+          ui.row({ w: "full", align: "center", gap: 8 }, [
+            ui.field({
+              editor: promptsFilterEditor,
+              grow: 1,
+              size: "small",
+              icon: "magnifying-glass",
+              clearable: true,
+              placeholder: "Filter user prompts in this session…",
+            }),
+            ui.text(`${filtered.length} / ${promptsState.prompts.length} prompts`, {
+              size: 12,
+              color: "text-weak",
+            }),
+            ui.iconButton({
+              icon: "refresh",
+              help: "Refresh prompts",
+              size: "small",
+              variant: "ghost",
+              disabled: promptsState.loading,
+              onPress: view.Handler(() => void loadSessionPrompts(promptsState.sessionId, true)),
+            }),
+          ]),
+          promptsState.loading
+            ? ui.col({ w: "full", h: "full", align: "center", justify: "center" }, [
+                ui.loader({ size: 20 }),
+              ])
+            : promptsState.error
+              ? ui.text(`Failed to load prompts: ${promptsState.error}`, { color: "status-danger" })
+              : filtered.length === 0
+                ? ui.col({ w: "full", h: "full", align: "center", justify: "center" }, [
+                    ui.text("No matching prompts in this session.", { color: "text-weak" }),
+                  ])
+                : ui.virtualList({
+                    w: "full",
+                    h: "full",
+                    grow: 1,
+                    shrink: true,
+                    count: filtered.length,
+                    estimatedRowHeight: 84,
+                    gap: 8,
+                    version: `${version}:${filtered.length}`,
+                    renderRow: (i) => {
+                      const p = filtered[i];
+                      return ui.frame(
+                        {
+                          w: "full",
+                          pad: 10,
+                          gap: 4,
+                          radius: 6,
+                          fill: "surface-1",
+                          border: "border-weak",
+                          borderWidth: 1,
+                        },
+                        [
+                          ui.row({ w: "full", align: "center", justify: "between" }, [
+                            ui.text(`#${i + 1} · ${formatDate(p.timeCreated)}`, {
+                              size: 11,
+                              color: "text-faint",
+                            }),
+                            ui.iconButton({
+                              icon: "copy",
+                              help: "Copy prompt",
+                              size: "small",
+                              variant: "ghost",
+                              onPress: view.Handler(() => {
+                                System.CopyText(p.text);
+                                Toast.Success("Copied prompt");
+                              }),
+                            }),
+                          ]),
+                          ui.text(p.text, { size: 12, wrap: true, selectable: true }),
+                        ],
+                      );
+                    },
+                  }),
+          ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
+            ui.row({ align: "center", gap: 6 }, [
+              ui.button({
+                text: done ? "Marked Done" : "To be continued",
+                icon: done ? "circle-check" : "clock",
+                size: "small",
+                variant: done ? "contrast" : "neutral",
+                onPress: view.Handler(() => markSessionsDone([promptsState.sessionId], !done)),
+              }),
+              ui.button({
+                text: `Copy all (${promptsState.prompts.length})`,
+                icon: "copy",
+                size: "small",
+                variant: "ghost",
+                disabled: promptsState.prompts.length === 0,
+                onPress: view.Handler(() => {
+                  const all = promptsState.prompts
+                    .map((p, idx) => `[#${idx + 1} ${formatDate(p.timeCreated)}]\n${p.text}`)
+                    .join("\n\n---\n\n");
+                  System.CopyText(all);
+                  Toast.Success("Copied all prompts");
+                }),
+              }),
+            ]),
+            ui.button({
+              text: "Close",
+              icon: "close",
+              size: "small",
+              variant: "neutral",
+              onPress: view.Handler(() => Dialog.Close()),
+            }),
+          ]),
+        ]);
+      });
+    },
+  });
+
+  // --- Sidebar Slot: Collapsible Session Explorer ---
+
+  ctx.AddSlot({
+    id: "sidebar-explorer",
+    at: "sidebar.section",
+    order: 20,
+    render: (view) => {
+      const open = explorerStore.Get().open;
+      const version = `${changed.Version()}:${explorerStore.Version()}:${sidebarCtrl.refreshing}`;
+      return view.Memo("sidebar-hdr", version, () =>
+        ui.col({ w: "full", gap: 6, px: 8, py: 4 }, [
+          ui.row({ w: "full", align: "center", justify: "between", gap: 4 }, [
+            ui.row(
+              {
+                align: "center",
+                gap: 5,
+                grow: 1,
+                shrink: true,
+                onPress: view.Handler(() => {
+                  const cur = explorerStore.Get();
+                  explorerStore.Set({ ...cur, open: !cur.open });
+                  redraw();
+                }),
+              },
+              [
+                ui.icon(open ? "chevron-down" : "chevron-right", { size: 12 }),
+                ui.icon("calendar", { size: 14 }),
+                ui.text("Session Explorer", { size: 12, weight: "semibold", truncate: true }),
+              ],
+            ),
+            ui.row({ align: "center", gap: 2 }, [
+              ui.iconButton({
+                icon: "refresh",
+                help: "Force refresh outline",
+                size: "small",
+                variant: "ghost",
+                disabled: sidebarCtrl.refreshing,
+                onPress: view.Handler(() => void sidebarCtrl.runSearch(true)),
+              }),
+              ui.iconButton({
+                icon: "outline-expand",
+                help: "Open full explorer (Ctrl+Shift+K)",
+                size: "small",
+                variant: "ghost",
+                onPress: view.Handler(() => openExplorerDialog("sessions")),
+              }),
+            ]),
+          ]),
+          open
+            ? ui.col({ w: "full", h: 360, minH: 220, maxH: 480 }, [
+                renderExplorerBody(view, sidebarCtrl, true),
+              ])
+            : null,
+        ]),
+      );
+    },
+  });
+
+  // --- Side Preview Panel Refresh Button (`session.panel.end`) ---
+
+  ctx.AddSlot({
+    id: "preview-refresh",
+    at: "session.panel.end",
+    order: 90,
+    render: (view, props) =>
+      view.Memo(`preview-refresh:${props.sessionId ?? ""}`, changed.Version(), () =>
+        ui.iconButton({
+          icon: "refresh",
+          help: "Force refresh preview",
+          size: "small",
+          variant: "ghost",
+          onPress: view.Handler(() => {
+            const tab = props.sessionId ? Browser.Selected(props.sessionId) : null;
+            if (tab) {
+              tab.Reload();
+              return;
+            }
+            Server.Invalidate("/api/fs");
+            Toast.Info("Refreshed preview");
+          }),
+        }),
+      ),
+  });
+
+  // --- Message Footer Copy Markdown button (`session.message.footer`) ---
+
+  ctx.AddSlot({
+    id: "msg-footer-copy-md",
+    at: "session.message.footer",
+    order: 90,
+    render: (view, props) =>
+      view.Memo(`msg-md:${props.messageId}`, props.messageId, () =>
+        ui.button({
+          text: "Copy MD",
+          icon: "code",
+          size: "small",
+          variant: "ghost",
+          help: "Copy raw Markdown of this turn",
+          onPress: view.Handler(() => void copyMessageMarkdown(props.sessionId, props.messageId, "")),
+        }),
+      ),
+  });
+
+  // --- Host Context Menus: Session Rows & Messages ---
+
+  ctx.AddMenuItem({
+    id: "row-add-label",
+    menu: "session.row",
+    title: "Add to label…",
+    icon: "pin",
+    run: (sessionId) => {
+      const target = sessionToBookmarked(sessionId);
+      if (!target) return;
+      void openSessionContextMenu({ targets: [target] });
+    },
+  });
+
+  ctx.AddMenuItem({
+    id: "row-inspect-prompts",
+    menu: "session.row",
+    title: "Inspect prompts",
+    icon: "comment",
+    run: (sessionId) => openPromptsDialog({ sessionId }),
+  });
+
+  ctx.AddMenuItem({
+    id: "msg-copy-markdown",
+    menu: "session.message",
+    title: "Copy Markdown",
+    icon: "code",
+    run: (messageId, context) => {
+      const sid = context?.sessionId ?? Sessions.Routed()?.id;
+      if (!sid) return;
+      void copyMessageMarkdown(sid, messageId, context?.text ?? "");
+    },
+  });
+
+  ctx.AddMenuItem({
+    id: "msg-add-label",
+    menu: "session.message",
+    title: "Add session to label…",
+    icon: "pin",
+    run: (_messageId, context) => {
+      const sid = context?.sessionId ?? Sessions.Routed()?.id;
+      const target = sid ? sessionToBookmarked(sid) : null;
+      if (target) void openSessionContextMenu({ targets: [target] });
+    },
+  });
+
+  ctx.AddMenuItem({
+    id: "msg-search-sessions",
+    menu: "session.message",
+    title: "Search all sessions…",
+    icon: "magnifying-glass",
+    run: (_messageId, _context) => openExplorerDialog("sessions"),
+  });
+
+  // --- Video Link Handler (Open in VLC) ---
+
+  ctx.AddLinkHandler({
+    id: "vlc-video",
+    priority: 50,
+    match: (link) => isVideoLink(link.href),
+    exists: (link) => isVideoLink(link.href),
+    open: (link) => launchVlc(link.href, link.base),
+  });
+
+  // --- Commands & Titlebar Item ---
+
+  ctx.AddCommand({
+    id: "search",
+    title: "Search all sessions, prompts & labels",
+    description: "Full-text search across all past sessions, user prompts, and labels",
+    keywords: "history past sessions prompts search fts labels",
+    section: "navigation",
+    bind: "mod+shift+k",
+    slash: { name: "history" },
+    featured: true,
+    run: () => openExplorerDialog("sessions"),
+  });
+
+  ctx.AddCommand({
+    id: "open-bookmark-group",
+    title: "Labels (open or create)",
+    description: "Open, filter, rename, or manage saved session labels",
+    keywords: "labels bookmark tab group open create restore",
+    section: "navigation",
+    bind: "mod+shift+b",
+    run: () => openExplorerDialog("bookmarks"),
+  });
+
+  ctx.AddCommand({
+    id: "toggle-explorer",
+    title: "Toggle sidebar session explorer",
+    description: "Expand or collapse the Session Explorer section in the sidebar",
+    keywords: "sidebar explorer tree sessions",
+    section: "navigation",
+    bind: "mod+shift+e",
+    run: () => {
+      const cur = explorerStore.Get();
+      explorerStore.Set({ ...cur, open: !cur.open });
+      redraw();
+    },
+  });
+
+  ctx.AddCommand({
+    id: "inspect-current-session",
+    title: "Inspect prompts of current session",
+    description: "View and search all user prompts sent in the active session",
+    keywords: "prompts inspect current session history",
+    section: "session",
+    bind: "alt+i",
+    editable: true,
+    requiresSession: true,
+    run: () => openPromptsDialog(),
+  });
+
+  ctx.AddCommand({
+    id: "open-video-vlc",
+    title: "Open video path or URL in VLC",
+    description: "Launch VLC with a local video path or streaming URL",
+    keywords: "vlc video play mp4 mkv youtube",
+    section: "general",
+    run: () => {
+      task.spawn(async () => {
+        const val = await Dialog.PromptAsync({
+          title: "Open video in VLC",
+          placeholder: "/path/to/video.mp4 or https://...",
+          confirmLabel: "Open in VLC",
+        });
+        if (val && val.trim()) launchVlc(val.trim());
+      });
+    },
+  });
+
+  ctx.AddTitlebarItem({
+    id: "search",
+    alwaysInTitlebar: true,
+    show: () => ({
+      icon: "magnifying-glass",
+      label: "Sessions & Labels",
+      title: "Search all past sessions, prompts & labels (Ctrl+Shift+K)",
+    }),
+    run: () => openExplorerDialog("sessions"),
+  });
+});

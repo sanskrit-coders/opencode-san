@@ -1,114 +1,118 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  buildDateTree,
+  extractMessageMarkdown,
+  formatDateTime,
+  isVideoLink,
+  matchesBookmarkFilter,
+  resolveVlcTarget,
+  sortGroupsReverseChronological,
+} from "../gui/helpers.js";
 
-const guiSrc = fs.readFileSync(
-  path.resolve(import.meta.dir, "../src/gui.tsx"),
+const initSrc = fs.readFileSync(
+  path.resolve(import.meta.dir, "../gui/init.ts"),
+  "utf8",
+);
+const tomlSrc = fs.readFileSync(
+  path.resolve(import.meta.dir, "../gui/plugin.toml"),
   "utf8",
 );
 
-describe("opencode-san left-panel right-click bookmarking", () => {
-  test("ContextMenuState tracks source and routes pane right-click to triggerInlineBookmarkInPane", () => {
-    expect(guiSrc).toContain('readonly source: "dialog" | "pane" | "tabbar";');
-    expect(guiSrc).toContain('source: isDialog ? "dialog" : "pane"');
-    expect(guiSrc).toContain('source === "dialog" && ctx.dialogs.active() && triggerInlineBookmarkInDialog');
-    expect(guiSrc).toContain('(source === "pane" || ctx.stores.explorer.value.open) &&');
-    expect(guiSrc).toContain("triggerInlineBookmarkInPane(target, doneCb)");
-    expect(guiSrc).toContain('<span>Add to new label…</span>');
-    expect(guiSrc).toContain('<div class="oss-ctx-label">Add to label</div>');
-    expect(guiSrc).toContain('renderLabelSection("main", [cur()])');
+describe("opencode-san v2.6+ Psychoscript GUI helpers", () => {
+  test("matchesBookmarkFilter matches all words in group title by default and optionally sessions", () => {
+    const grp = {
+      name: "Vedic Accent Notes",
+      sessions: [{ title: "Fix svara check" }, { title: "Update rigveda map" }],
+    };
+    expect(matchesBookmarkFilter(grp, "vedic notes", false)).toBe(true);
+    expect(matchesBookmarkFilter(grp, "vedic svara", false)).toBe(false);
+    expect(matchesBookmarkFilter(grp, "vedic svara", true)).toBe(true);
   });
 
-  test("inline bookmark input does not remount via <Show keyed> on each keystroke", () => {
-    expect(guiSrc).toContain("<Show when={inlineBookmark()}>");
-    expect(guiSrc).not.toContain("<Show when={inlineBookmark()} keyed>");
-    expect(guiSrc).toContain("value={inlineBookmarkName()}");
-    expect(guiSrc).toContain("onInput={setInlineBookmarkName}");
+  test("sortGroupsReverseChronological orders newest updatedAt first", () => {
+    const sorted = sortGroupsReverseChronological([
+      { id: "a", updatedAt: 100 },
+      { id: "b", updatedAt: 300 },
+      { id: "c", updatedAt: 200 },
+    ]);
+    expect(sorted.map((g) => g.id)).toEqual(["b", "c", "a"]);
   });
 
-  test("dialog wrapper avoids double vertical scrollbars by fitting .oss-root inside dialog-body", () => {
-    expect(guiSrc).toContain('[data-slot="dialog-body"] > [data-scrollable]:has(> .oss-root)');
-    expect(guiSrc).not.toContain("height: min(74vh, 700px);");
+  test("isVideoLink & resolveVlcTarget handle local paths, file:// URLs, and streaming links", () => {
+    expect(isVideoLink("/tmp/clip.mp4")).toBe(true);
+    expect(isVideoLink("videos/demo.mkv?t=10")).toBe(true);
+    expect(isVideoLink("https://www.youtube.com/watch?v=dQw4w9WgXcQ")).toBe(true);
+    expect(isVideoLink("https://youtu.be/dQw4w9WgXcQ")).toBe(true);
+    expect(isVideoLink("https://example.com/readme.md")).toBe(false);
+
+    expect(resolveVlcTarget("file:///home/user/My%20Video.mp4")).toBe("/home/user/My Video.mp4");
+    expect(resolveVlcTarget("clips/out.mp4", "/home/user/repo")).toBe(
+      "/home/user/repo/clips/out.mp4",
+    );
+    expect(resolveVlcTarget("https://youtu.be/abc")).toBe("https://youtu.be/abc");
   });
 
-  test("labels tab includes filter box matching words in group title by default and reverse chronological order", () => {
-    expect(guiSrc).toContain("function matchesBookmarkFilter(");
-    expect(guiSrc).toContain("function sortGroupsReverseChronological<");
-    expect(guiSrc).toContain("function formatDateTime(ms: number): string");
-    expect(guiSrc).toContain("const [bookmarkQuery, setBookmarkQuery] = createSignal(\"\");");
-    expect(guiSrc).toContain("const [bookmarkMatchSessions, setBookmarkMatchSessions] = createSignal(false);");
-    expect(guiSrc).toContain("`Labels (${bookmarkGroups().length})`");
-    expect(guiSrc).toContain('label="Filter labels"');
-    expect(guiSrc).toContain("<For each={filteredBookmarkGroups()}>");
-    expect(guiSrc).toContain("<For each={sortSessionsReverseChronological(grp.sessions)}>");
-    expect(guiSrc).toContain("{formatDateTime(grp.updatedAt)}");
-    expect(guiSrc).toContain("{formatDateTime(t())}");
+  test("extractMessageMarkdown pulls non-synthetic text parts and falls back cleanly", () => {
+    const md = extractMessageMarkdown(
+      {
+        parts: [
+          { type: "text", synthetic: true, text: "hidden" },
+          { type: "text", text: "## Heading\n\n- Item" },
+          { type: "tool", text: "ignored" },
+          { type: "text", text: "Closing note." },
+        ],
+      },
+      "fallback",
+    );
+    expect(md).toBe("## Heading\n\n- Item\n\nClosing note.");
+    expect(extractMessageMarkdown(null, "fallback")).toBe("fallback");
   });
 
-  test("Ctrl+Tab and Ctrl+Shift+Tab cycle explorer view tabs inside dialog", () => {
-    expect(guiSrc).toContain('e.ctrlKey && !e.altKey && !e.metaKey && e.key === "Tab"');
-    expect(guiSrc).toContain('const order = ["sessions", "openTabs", "bookmarks"] as const;');
+  test("formatDateTime includes both date and time, and buildDateTree groups YY/MM/DD", () => {
+    const ts = new Date(2026, 11, 25, 11, 30).getTime();
+    const formatted = formatDateTime(ts);
+    expect(formatted.length).toBeGreaterThan(5);
+    const tree = buildDateTree([
+      {
+        sessionId: "s1",
+        title: "First",
+        directory: "/tmp",
+        timeCreated: ts,
+        timeUpdated: ts,
+        promptCount: 2,
+        archived: false,
+        outcome: "succeeded",
+        lastModel: "google/gemini",
+        snippet: "",
+      },
+    ]);
+    expect(tree.length).toBe(1);
+    expect(tree[0].months[0].days[0].items[0].sessionId).toBe("s1");
+  });
+});
+
+describe("opencode-san v2.6+ manifest and plugin wiring", () => {
+  test("plugin.toml declares contract 1.22, required capabilities, and global stores", () => {
+    expect(tomlSrc).toContain('id = "opencode-san"');
+    expect(tomlSrc).toContain('contract = "1.22"');
+    expect(tomlSrc).toContain('capabilities = ["server-rpc", "process"]');
+    expect(tomlSrc).toContain('name = "bookmarks"');
+    expect(tomlSrc).toContain('name = "sessionTabs"');
+    expect(tomlSrc).toContain('name = "doneSessions"');
+    expect(tomlSrc).toContain('name = "explorer"');
   });
 
-  test("left explorer pane reveals and highlights the focused editor session tab", () => {
-    expect(guiSrc).toContain("let revealedFor: string | undefined;");
-    expect(guiSrc).toContain("const sid = liveState().focusedSessionId;");
-    expect(guiSrc).toContain("setFocusedNavId(`ses:${sid}`);");
-    expect(guiSrc).toContain("row.scrollIntoView({ block: \"nearest\" });");
-  });
-
-  test("session explorer rows are compact and show tab-group chips", () => {
-    expect(guiSrc).toContain("const groupsBySession = createMemo(");
-    expect(guiSrc).toContain("<GroupChips sessionId={item.sessionId} />");
-    expect(guiSrc).toContain("<GroupChips sessionId={entry.session.id} />");
-    expect(guiSrc).toContain(".oss-gchip {");
-    expect(guiSrc).toContain("flex-wrap: nowrap;");
-    expect(guiSrc).toContain("<Show when={item.snippet && query().trim().length > 0}>");
-  });
-
-  test("left explorer header includes force refresh outline button", () => {
-    expect(guiSrc).toContain('label="Force refresh session outline (Ctrl+R)"');
-    expect(guiSrc).toContain("props.registerRefresh?.(handleRefresh);");
-    expect(guiSrc).toContain("onClick={() => void triggerPaneRefresh?.()}");
-  });
-
-  test("main pane right-click context menu offers Find in session and Search all sessions", () => {
-    expect(guiSrc).toContain('readonly source: "main";');
-    expect(guiSrc).toContain('document.addEventListener("contextmenu", onMainContextMenu, false);');
-    expect(guiSrc).toContain('ctx.commands.run("session.search")');
-    expect(guiSrc).toContain('openSearchDialog("sessions", undefined, q || undefined)');
-    expect(guiSrc).toContain("<span>Find in session</span>");
-    expect(guiSrc).toContain("<span>Search all sessions…</span>");
-  });
-
-  test("preview panes include force-refresh buttons", () => {
-    expect(guiSrc).toContain('at: "session.panel.end"');
-    expect(guiSrc).toContain('label="Force refresh preview"');
-    expect(guiSrc).toContain("await input.screen.file.sync(path, { force: true });");
-    expect(guiSrc).toContain('label="Refresh prompts preview"');
-    expect(guiSrc).toContain('label="Refresh prompts"');
-  });
-
-  test("right-clicking a video link offers Open in VLC via main-process IPC", () => {
-    expect(guiSrc).toContain('const VlcOpener = Ipc.define({');
-    expect(guiSrc).toContain("function isVideoLink(raw: string): boolean");
-    expect(guiSrc).toContain("function extractVideoTarget(");
-    expect(guiSrc).toContain("<span>Open in VLC</span>");
-    expect(guiSrc).toContain("ctx.provide(VlcOpener,");
-    expect(guiSrc).toContain('const cmd = process.platform === "darwin" ? "open" : "vlc";');
-  });
-
-  test("Ctrl+Wheel zooms in and out via ZoomController IPC", () => {
-    expect(guiSrc).toContain('const ZoomController = Ipc.define({');
-    expect(guiSrc).toContain("function stepZoomFactor(current: number, zoomIn: boolean): number");
-    expect(guiSrc).toContain('window.addEventListener("wheel", onCtrlWheel, { capture: true, passive: false });');
-    expect(guiSrc).toContain("ctx.provide(ZoomController,");
-    expect(guiSrc).toContain("win.webContents.setZoomFactor(next);");
-  });
-
-  test("right-clicking selected text offers Copy Markdown via selectionToMarkdown", () => {
-    expect(guiSrc).toContain('import { selectionToMarkdown } from "./markdown-selection.js";');
-    expect(guiSrc).toContain("const selectedMarkdown = selectedText ? selectionToMarkdown(sel) : \"\";");
-    expect(guiSrc).toContain("<span>Copy Markdown</span>");
+  test("init.ts wires Labels, Ctrl+Tab, sidebar explorer, preview refresh, Copy MD, and VLC", () => {
+    expect(initSrc).toContain("`Labels (${groups.length})`");
+    expect(initSrc).toContain('"ctrl+tab", "ctrl+shift+tab"');
+    expect(initSrc).toContain('at: "sidebar.section"');
+    expect(initSrc).toContain('at: "session.panel.end"');
+    expect(initSrc).toContain('at: "session.message.footer"');
+    expect(initSrc).toContain('menu: "session.message"');
+    expect(initSrc).toContain('menu: "session.row"');
+    expect(initSrc).toContain("ctx.AddLinkHandler({");
+    expect(initSrc).toContain("Add to label");
   });
 });
