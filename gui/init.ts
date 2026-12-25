@@ -2346,60 +2346,129 @@ export default plugin.defineWindow((ctx) => {
       ui.col({ w: "full", h: "full", pad: 8 }, [renderExplorerBody(view, sidebarCtrl, true)]),
   });
 
-  // --- Sidebar Slot: Collapsible Session Explorer ---
+  // --- Sidebar Slot & Top-Tabs Right Edge Explorer ---
+
+  let sidebarActive = false;
+
+  function renderExplorerHeader(view: View, open: boolean, compactCollapseIcon: "chevron-down" | "chevron-right" | "chevron-left") {
+    return ui.row({ w: "full", align: "center", justify: "between", gap: 4 }, [
+      ui.row(
+        {
+          align: "center",
+          gap: 5,
+          grow: 1,
+          shrink: true,
+          onPress: view.Handler(() => {
+            const cur = explorerStore.Get();
+            explorerStore.Set({ ...cur, open: !cur.open });
+            redraw();
+          }),
+        },
+        [
+          ui.icon(open ? compactCollapseIcon : "chevron-right", { size: 12 }),
+          ui.icon("calendar", { size: 14 }),
+          ui.text("Session Explorer", { size: 12, weight: "semibold", truncate: true }),
+        ],
+      ),
+      ui.row({ align: "center", gap: 2 }, [
+        ui.iconButton({
+          icon: "refresh",
+          help: "Force refresh outline",
+          size: "small",
+          variant: "ghost",
+          disabled: sidebarCtrl.refreshing,
+          onPress: view.Handler(() => void sidebarCtrl.runSearch(true)),
+        }),
+        ui.iconButton({
+          icon: "outline-expand",
+          help: "Open full explorer (Ctrl+Shift+K)",
+          size: "small",
+          variant: "ghost",
+          onPress: view.Handler(() => openExplorerDialog("sessions")),
+        }),
+      ]),
+    ]);
+  }
 
   ctx.AddSlot({
     id: "sidebar-explorer",
     at: "sidebar.section",
     order: 20,
     render: (view) => {
+      if (!sidebarActive) {
+        sidebarActive = true;
+        task.defer(() => redraw());
+      }
       const open = explorerStore.Get().open;
       const version = `${changed.Version()}:${explorerStore.Version()}:${sidebarCtrl.refreshing}`;
       return view.Memo("sidebar-hdr", version, () =>
         ui.col({ w: "full", gap: 6, px: 8, py: 4 }, [
-          ui.row({ w: "full", align: "center", justify: "between", gap: 4 }, [
-            ui.row(
-              {
-                align: "center",
-                gap: 5,
-                grow: 1,
-                shrink: true,
-                onPress: view.Handler(() => {
-                  const cur = explorerStore.Get();
-                  explorerStore.Set({ ...cur, open: !cur.open });
-                  redraw();
-                }),
-              },
-              [
-                ui.icon(open ? "chevron-down" : "chevron-right", { size: 12 }),
-                ui.icon("calendar", { size: 14 }),
-                ui.text("Session Explorer", { size: 12, weight: "semibold", truncate: true }),
-              ],
-            ),
-            ui.row({ align: "center", gap: 2 }, [
-              ui.iconButton({
-                icon: "refresh",
-                help: "Force refresh outline",
-                size: "small",
-                variant: "ghost",
-                disabled: sidebarCtrl.refreshing,
-                onPress: view.Handler(() => void sidebarCtrl.runSearch(true)),
-              }),
-              ui.iconButton({
-                icon: "outline-expand",
-                help: "Open full explorer (Ctrl+Shift+K)",
-                size: "small",
-                variant: "ghost",
-                onPress: view.Handler(() => openExplorerDialog("sessions")),
-              }),
-            ]),
-          ]),
+          renderExplorerHeader(view, open, "chevron-down"),
           open
             ? ui.col({ w: "full", h: 360, minH: 220, maxH: 480 }, [
                 renderExplorerBody(view, sidebarCtrl, true),
               ])
             : null,
         ]),
+      );
+    },
+  });
+
+  ctx.AddSlot({
+    id: "edge-explorer",
+    at: "window.right",
+    order: 10,
+    render: (view) => {
+      if (sidebarActive) return null;
+      const st = explorerStore.Get();
+      const open = st.open;
+      const width = Math.min(480, Math.max(260, st.width || 320));
+      const version = `${changed.Version()}:${explorerStore.Version()}:${sidebarCtrl.refreshing}:${sidebarActive}`;
+      return view.Memo("right-explorer", version, () =>
+        open
+          ? ui.frame(
+              {
+                w: width,
+                h: "full",
+                direction: "col",
+                gap: 6,
+                pad: 8,
+                fill: "bg-weak",
+                border: "border-weak",
+                borderSides: [0, 0, 0, 1],
+              },
+              [
+                renderExplorerHeader(view, true, "chevron-right"),
+                ui.col({ w: "full", h: "full", grow: 1, shrink: true, minH: 0 }, [
+                  renderExplorerBody(view, sidebarCtrl, true),
+                ]),
+              ],
+            )
+          : ui.frame(
+              {
+                w: 28,
+                h: "full",
+                direction: "col",
+                align: "center",
+                pt: 8,
+                fill: "bg-weak",
+                border: "border-weak",
+                borderSides: [0, 0, 0, 1],
+              },
+              [
+                ui.iconButton({
+                  icon: "chevron-left",
+                  help: "Expand Session Explorer (Ctrl+Shift+E)",
+                  size: "small",
+                  variant: "ghost",
+                  onPress: view.Handler(() => {
+                    const cur = explorerStore.Get();
+                    explorerStore.Set({ ...cur, open: true });
+                    redraw();
+                  }),
+                }),
+              ],
+            ),
       );
     },
   });
@@ -2586,7 +2655,7 @@ export default plugin.defineWindow((ctx) => {
     alwaysInTitlebar: true,
     show: () => ({
       icon: "magnifying-glass",
-      label: "Sessions & Labels",
+      label: "Sessions",
       title: "Search all past sessions, prompts & labels (Ctrl+Shift+K)",
     }),
     run: () => openExplorerDialog("sessions"),
