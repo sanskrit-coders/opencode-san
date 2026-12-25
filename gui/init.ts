@@ -51,6 +51,8 @@ interface ExplorerState {
 interface SearchSessionsOutput {
   items: SessionSearchItem[];
   total: number;
+  indexedSessions?: number;
+  indexedPrompts?: number;
 }
 
 interface SessionPromptEntry {

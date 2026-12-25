@@ -250,7 +250,8 @@ describe("opencode-san v2.6+ manifest and plugin wiring", () => {
 
   test("init.ts wires Labels, Ctrl+Tab, sidebar explorer, preview refresh, context Copy Markdown, concat queued, and VLC", () => {
     expect(initSrc).toContain("`Labels (${groups.length})`");
-    expect(initSrc).toContain('"ctrl+tab", "ctrl+shift+tab"');
+    expect(initSrc).toContain('"ctrl+tab"');
+    expect(initSrc).toContain('"ctrl+shift+tab"');
     expect(initSrc).toContain('at: "sidebar.section"');
     expect(initSrc).toContain('at: "window.overlay"');
     expect(initSrc).toContain('at: "composer.before"');

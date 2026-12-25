@@ -305,17 +305,19 @@ export function extractVideoTargetsFromText(text: string): string[] {
 
   // 1. Markdown links [label](target)
   const mdRe = /\[[^\]]*\]\(([^)\s]+)\)/g;
-  for (const m of text.matchAll(mdRe)) {
-    if (m[1]) push(m[1]);
-  }
+  const stripped = text.replace(mdRe, (_full, target: string) => {
+    if (target) push(target);
+    return " ";
+  });
   // 2. Angle-bracketed links <target>
   const angleRe = /<([^>\s]+)>/g;
-  for (const m of text.matchAll(angleRe)) {
-    if (m[1]) push(m[1]);
-  }
+  const stripped2 = stripped.replace(angleRe, (_full, target: string) => {
+    if (target) push(target);
+    return " ";
+  });
   // 3. Bare URLs / paths / filenames
   const tokenRe = /[^\s`"')<>]+/g;
-  for (const m of text.matchAll(tokenRe)) {
+  for (const m of stripped2.matchAll(tokenRe)) {
     if (m[0]) push(m[0]);
   }
   return out;
