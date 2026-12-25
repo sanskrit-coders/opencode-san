@@ -104,13 +104,13 @@ describe("opencode-san v2.6+ manifest and plugin wiring", () => {
     expect(tomlSrc).toContain('name = "explorer"');
   });
 
-  test("init.ts wires Labels, Ctrl+Tab, sidebar explorer, preview refresh, Copy MD, and VLC", () => {
+  test("init.ts wires Labels, Ctrl+Tab, sidebar explorer, preview refresh, context Copy Markdown, and VLC", () => {
     expect(initSrc).toContain("`Labels (${groups.length})`");
     expect(initSrc).toContain('"ctrl+tab", "ctrl+shift+tab"');
     expect(initSrc).toContain('at: "sidebar.section"');
     expect(initSrc).toContain('at: "window.right"');
     expect(initSrc).toContain('at: "session.panel.end"');
-    expect(initSrc).toContain('at: "session.message.footer"');
+    expect(initSrc).not.toContain('at: "session.message.footer"');
     expect(initSrc).toContain('menu: "session.message"');
     expect(initSrc).toContain('menu: "session.row"');
     expect(initSrc).toContain("ctx.AddLinkHandler({");

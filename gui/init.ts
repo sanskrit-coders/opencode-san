@@ -2616,25 +2616,6 @@ export default plugin.defineWindow((ctx) => {
       ),
   });
 
-  // --- Message Footer Copy Markdown button (`session.message.footer`) ---
-
-  ctx.AddSlot({
-    id: "msg-footer-copy-md",
-    at: "session.message.footer",
-    order: 90,
-    render: (view, props) =>
-      view.Memo(`msg-md:${props.messageId}`, props.messageId, () =>
-        ui.button({
-          text: "Copy MD",
-          icon: "code",
-          size: "small",
-          variant: "ghost",
-          help: "Copy raw Markdown of this turn",
-          onPress: view.Handler(() => void copyMessageMarkdown(props.sessionId, props.messageId, "")),
-        }),
-      ),
-  });
-
   // --- Host Context Menus: Session Rows & Messages ---
 
   ctx.AddMenuItem({

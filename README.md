@@ -12,7 +12,7 @@ OpenCode plugin backed by a Rust SQLite FTS5 engine for searching, organizing, l
   - **Auto-restore open sessions** across GUI starts/restarts via `Store.Value`.
   - **Collapsible `YY/MM/DD` Session Explorer** in the left sidebar (`Ctrl+Shift+E`) and full dialog (`Ctrl+Shift+K`, `Ctrl+Tab` / `Ctrl+Shift+Tab` across `Sessions`, `Open`, and `Labels`), with auto-reveal of the active routed session, Done/TBC tracking, and LLM unfinished detection.
   - **Chrome-style Labels (`Ctrl+Shift+B`):** Filter labels by words in title (`Title only` / `Title + sessions`), reverse-chronological ordering with date/time on labels and sessions, and right-click **Add to label** on explorer rows, sidebar sessions, and messages.
-  - **Copy Markdown** button under assistant turns (`session.message.footer`) and in message right-click menus (`session.message`).
+  - **Copy Markdown** in message right-click menus (`session.message`).
   - **Open video links in VLC** (`AddLinkHandler` + `Process.Spawn` for local `.mp4`/`.mkv`/etc. and streaming URLs, plus command `Open video path or URL in VLC`).
   - **Force refresh preview** button in the side preview panel (`session.panel.end`) and prompt inspector (`Alt+I`).
 
