@@ -229,7 +229,7 @@ describe("opencode-san v2.6+ manifest and plugin wiring", () => {
     expect(initSrc).toContain("`Labels (${groups.length})`");
     expect(initSrc).toContain('"ctrl+tab", "ctrl+shift+tab"');
     expect(initSrc).toContain('at: "sidebar.section"');
-    expect(initSrc).toContain('at: "window.right"');
+    expect(initSrc).toContain('at: "window.overlay"');
     expect(initSrc).toContain('at: "composer.before"');
     expect(initSrc).toContain("Concat queued (");
     expect(initSrc).toContain('at: "session.panel.end"');

@@ -1222,7 +1222,20 @@ export default plugin.defineWindow((ctx) => {
 
     return (
       view.Memo(`explorer:${ctrl.isDialog ? "dlg" : "side"}`, version, () => {
-      const tabBar = ui.row({ w: "full", align: "center", justify: "between", gap: 6 }, [
+      const onLabelOpen = view.Handler(() => {
+        const list = currentOpenBookmarkedSessions();
+        if (list.length === 0) {
+          Toast.Info("No open session tabs to label");
+          return;
+        }
+        ctrl.inlineBookmarkSessions = list;
+        ctrl.inlineEditor.SetText(suggestGroupName(list));
+        redraw();
+        ctrl.inlineEditor.Focus();
+        ctrl.inlineEditor.SelectAll();
+      });
+
+      const tabBar = ui.row({ w: "full", align: "center", justify: "between", gap: 4, wrap: true }, [
         ui.tabs({
           value: ctrl.viewMode,
           size: "small",
@@ -1238,24 +1251,21 @@ export default plugin.defineWindow((ctx) => {
             }
           }),
         }),
-        ui.button({
-          text: compact ? `Label (${openTabsEntries.length})` : `Label open (${openTabsEntries.length})`,
-          icon: "plus",
-          size: "small",
-          variant: "neutral",
-          onPress: view.Handler(() => {
-            const list = currentOpenBookmarkedSessions();
-            if (list.length === 0) {
-              Toast.Info("No open session tabs to label");
-              return;
-            }
-            ctrl.inlineBookmarkSessions = list;
-            ctrl.inlineEditor.SetText(suggestGroupName(list));
-            redraw();
-            ctrl.inlineEditor.Focus();
-            ctrl.inlineEditor.SelectAll();
-          }),
-        }),
+        compact
+          ? ui.iconButton({
+              icon: "plus",
+              help: `Label open sessions (${openTabsEntries.length})`,
+              size: "small",
+              variant: "neutral",
+              onPress: onLabelOpen,
+            })
+          : ui.button({
+              text: `Label open (${openTabsEntries.length})`,
+              icon: "plus",
+              size: "small",
+              variant: "neutral",
+              onPress: onLabelOpen,
+            }),
       ]);
 
       const inlineBox = ctrl.inlineBookmarkSessions
@@ -2591,7 +2601,7 @@ export default plugin.defineWindow((ctx) => {
       ui.col({ w: "full", h: "full", pad: 8 }, [renderExplorerBody(view, sidebarCtrl, true)]),
   });
 
-  // --- Sidebar Slot & Top-Tabs Right Edge Explorer ---
+  // --- Sidebar Slot & Top-Tabs Left Edge Explorer ---
 
   let sidebarActive = false;
 
@@ -2660,30 +2670,34 @@ export default plugin.defineWindow((ctx) => {
   });
 
   ctx.AddSlot({
-    id: "edge-explorer",
-    at: "window.right",
+    id: "left-explorer",
+    at: "window.overlay",
     order: 10,
-    render: (view) => {
+    render: (view, props) => {
       if (sidebarActive) return null;
       const st = explorerStore.Get();
       const open = st.open;
-      const width = Math.min(480, Math.max(260, st.width || 320));
-      const version = `${changed.Version()}:${explorerStore.Version()}:${sidebarCtrl.refreshing}:${sidebarActive}`;
-      return view.Memo("right-explorer", version, () =>
+      const maxAvailW = props.width && props.width > 600 ? props.width - 360 : 420;
+      const width = Math.min(480, maxAvailW, Math.max(260, st.width || 320));
+      const topOffset = 44;
+      const version = `${changed.Version()}:${explorerStore.Version()}:${sidebarCtrl.refreshing}:${sidebarActive}:${Math.round(props.width ?? 0)}:${Math.round(props.height ?? 0)}`;
+      return view.Memo("left-explorer", version, () =>
         open
           ? ui.frame(
               {
+                pin: { left: 0, top: topOffset, bottom: 0 },
                 w: width,
-                h: "full",
                 direction: "col",
                 gap: 6,
                 pad: 8,
                 fill: "bg-weak",
                 border: "border-weak",
-                borderSides: [0, 0, 0, 1],
+                borderSides: [0, 1, 0, 0],
+                shadow: "raised",
+                clip: true,
               },
               [
-                renderExplorerHeader(view, true, "chevron-right"),
+                renderExplorerHeader(view, true, "chevron-left"),
                 ui.col({ w: "full", h: "full", grow: 1, shrink: true, minH: 0 }, [
                   renderExplorerBody(view, sidebarCtrl, true),
                 ]),
@@ -2691,18 +2705,21 @@ export default plugin.defineWindow((ctx) => {
             )
           : ui.frame(
               {
+                pin: { left: 0, top: 96 },
                 w: 28,
-                h: "full",
+                h: 36,
                 direction: "col",
                 align: "center",
-                pt: 8,
+                justify: "center",
+                corners: [0, 8, 8, 0],
                 fill: "bg-weak",
                 border: "border-weak",
-                borderSides: [0, 0, 0, 1],
+                borderWidth: 1,
+                shadow: "raised",
               },
               [
                 ui.iconButton({
-                  icon: "chevron-left",
+                  icon: "chevron-right",
                   help: "Expand Session Explorer (Ctrl+Shift+E)",
                   size: "small",
                   variant: "ghost",
