@@ -1100,6 +1100,39 @@ export default plugin.defineWindow((ctx) => {
     }
   });
 
+  let autoRefreshTimer: number | null = null;
+  function scheduleSidebarAutoRefresh() {
+    if (disposed) return;
+    if (autoRefreshTimer !== null) clearTimeout(autoRefreshTimer);
+    autoRefreshTimer = setTimeout(() => {
+      autoRefreshTimer = null;
+      if (!disposed) void sidebarCtrl.runSearch(false);
+    }, 400);
+  }
+
+  ctx.Disposing.Connect(() => {
+    if (autoRefreshTimer !== null) {
+      clearTimeout(autoRefreshTimer);
+      autoRefreshTimer = null;
+    }
+  });
+
+  Server.OnEvent("session.", { server: "*" }).Connect((ev) => {
+    const t = ev.type;
+    if (
+      t === "session.created" ||
+      t === "session.renamed" ||
+      t === "session.archived" ||
+      t === "session.unarchived" ||
+      t === "session.deleted" ||
+      t === "session.execution.started"
+    ) {
+      const data = ev.data as { parentID?: string | null } | undefined;
+      if (t === "session.created" && data?.parentID) return;
+      scheduleSidebarAutoRefresh();
+    }
+  });
+
   Servers.Changed.Connect(() => {
     void refreshRunningJobs();
   });
