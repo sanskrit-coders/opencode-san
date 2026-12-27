@@ -5,6 +5,7 @@ import {
   applyJobUpdatedEvent,
   buildConcatenatedPromptPayload,
   buildDateTree,
+  buildFsReadRequest,
   extractMessageMarkdown,
   extractQueuedUserItems,
   extractVideoTargetsFromMessage,
@@ -16,6 +17,7 @@ import {
   parseRunningJobsResponse,
   resolveVlcTarget,
   sortGroupsReverseChronological,
+  splitTomlFrontmatter,
   summarizeRunningJobs,
   type RunningJobInfo,
 } from "../gui/helpers.js";
@@ -278,5 +280,32 @@ describe("opencode-san v2.6+ manifest and plugin wiring", () => {
     expect(initSrc).toContain('id: "bookmark-open-tabs"');
     expect(initSrc).toContain('"ctrl+f"');
     expect(initSrc).toContain('"ctrl+a"');
+    expect(initSrc).toContain("ctx.AddFileViewer({");
+    expect(initSrc).toContain("splitTomlFrontmatter(");
+  });
+
+  test("TOML frontmatter helpers parse Hugo +++ metadata cleanly and ignore non-TOML markdown", () => {
+    expect(splitTomlFrontmatter("# Plain heading\n\nBody")).toBeNull();
+    expect(splitTomlFrontmatter("---\ntitle: YAML\n---\n\nBody")).toBeNull();
+
+    const parsed = splitTomlFrontmatter(
+      '\uFEFF+++\ntitle = "+वैष्णवः"\nunicode_script = "devanagari"\ntags = ["vedAH", "svara"]\ndraft = false\n\n[params]\nweight = 10\n+++\n\n## Heading\n\nBody with +++(inline)+++.\n',
+    );
+    expect(parsed).not.toBeNull();
+    expect(parsed!.properties).toEqual([
+      { key: "title", value: "+वैष्णवः", code: false },
+      { key: "unicode_script", value: "devanagari", code: false },
+      { key: "tags", value: '["vedAH", "svara"]', code: true },
+      { key: "draft", value: "false", code: false },
+      { key: "params.weight", value: "10", code: false },
+    ]);
+    expect(parsed!.body.trim()).toStartWith("## Heading");
+    expect(parsed!.body).toContain("+++(inline)+++");
+
+    expect(buildFsReadRequest("/home/v/gitland/notes/a b.md", "/home/v/gitland")).toEqual({
+      relPath: "notes/a b.md",
+      directory: "/home/v/gitland",
+      urlPath: "/api/fs/read/notes/a%20b.md?location%5Bdirectory%5D=%2Fhome%2Fv%2Fgitland",
+    });
   });
 });

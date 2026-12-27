@@ -4,6 +4,7 @@ import {
   applyJobUpdatedEvent,
   buildConcatenatedPromptPayload,
   buildDateTree,
+  buildFsReadRequest,
   colorHex,
   extractMessageMarkdown,
   extractQueuedUserItems,
@@ -22,12 +23,14 @@ import {
   shortDir,
   shortModel,
   sortGroupsReverseChronological,
+  splitTomlFrontmatter,
   suggestGroupName,
   summarizeRunningJobs,
   type BookmarkedSession,
   type BookmarkGroup,
   type RunningJobInfo,
   type SessionSearchItem,
+  type TomlFrontmatterSplit,
 } from "./helpers";
 
 interface SessionTabsState {
@@ -105,6 +108,7 @@ export default plugin.defineWindow((ctx) => {
   const Browser = ctx.GetService("Browser");
   const Process = ctx.GetService("Process");
   const App = ctx.GetService("App");
+  const Workspace = ctx.GetService("Workspace");
 
   const sessionTabsStore = Store.Value<SessionTabsState>("sessionTabs", {
     open: [],
@@ -3245,6 +3249,303 @@ export default plugin.defineWindow((ctx) => {
     },
   });
 
+  // --- Markdown TOML Frontmatter Preview (`AddFileViewer`) ---
+
+  interface MdFileEntry {
+    status: "loading" | "ready" | "error";
+    text: string;
+    parsed: TomlFrontmatterSplit | null;
+    version: number;
+  }
+
+  const mdFileCache = new Map<string, MdFileEntry>();
+  const mdViewerState = new Map<string, { sourceMode: boolean; showAllProps: boolean; metaOpen: boolean }>();
+  let mdCacheEpoch = 0;
+
+  function mdCacheKey(directory: string, filePath: string): string {
+    return `${directory}\0${filePath}`;
+  }
+
+  function loadMdFile(directory: string, filePath: string, force = false) {
+    const key = mdCacheKey(directory, filePath);
+    const existing = mdFileCache.get(key);
+    if (!force && existing && (existing.status === "loading" || existing.status === "ready")) return;
+
+    const reqVersion = ++mdCacheEpoch;
+    mdFileCache.set(key, {
+      status: "loading",
+      text: existing?.text ?? "",
+      parsed: existing?.parsed ?? null,
+      version: reqVersion,
+    });
+    if (mdFileCache.size > 64) {
+      const oldest = mdFileCache.keys().next().value;
+      if (oldest !== undefined) mdFileCache.delete(oldest);
+    }
+
+    task.spawn(async () => {
+      try {
+        const fsReq = buildFsReadRequest(filePath, directory);
+        let text: string | null = null;
+        if (Server.IsLive() && fsReq.relPath) {
+          const res = await Server.RequestAsync<unknown>("GET", fsReq.urlPath);
+          if (res.ok && typeof res.text === "string") {
+            text = res.text;
+          }
+        }
+        if (text === null) {
+          const localRes = await Workspace.ReadFileAsync(fsReq.relPath || filePath);
+          if (typeof localRes.text === "string") {
+            text = localRes.text;
+          }
+        }
+        const cur = mdFileCache.get(key);
+        if (cur && cur.version !== reqVersion) return;
+        if (text === null) {
+          mdFileCache.set(key, { status: "error", text: "", parsed: null, version: reqVersion });
+        } else {
+          mdFileCache.set(key, {
+            status: "ready",
+            text,
+            parsed: splitTomlFrontmatter(text),
+            version: reqVersion,
+          });
+        }
+      } catch {
+        const cur = mdFileCache.get(key);
+        if (cur && cur.version === reqVersion) {
+          mdFileCache.set(key, { status: "error", text: "", parsed: null, version: reqVersion });
+        }
+      } finally {
+        redraw();
+      }
+    });
+  }
+
+  function invalidateMdFileCache(changedPath?: string) {
+    if (!changedPath) {
+      mdFileCache.clear();
+      mdCacheEpoch += 1;
+      redraw();
+      return;
+    }
+    const normChanged = changedPath.replace(/\\/g, "/");
+    let touched = false;
+    for (const key of [...mdFileCache.keys()]) {
+      const sep = key.indexOf("\0");
+      const dir = sep >= 0 ? key.slice(0, sep) : "";
+      const rel = sep >= 0 ? key.slice(sep + 1) : key;
+      const full = dir && !rel.startsWith("/") ? `${dir.replace(/\/+$/, "")}/${rel}` : rel;
+      if (
+        normChanged === rel ||
+        normChanged === full ||
+        normChanged.endsWith(`/${rel}`)
+      ) {
+        mdFileCache.delete(key);
+        touched = true;
+      }
+    }
+    if (touched) {
+      mdCacheEpoch += 1;
+      redraw();
+    }
+  }
+
+  Workspace.FileChanged.Connect((p) => {
+    invalidateMdFileCache(p);
+  });
+
+  ctx.AddFileViewer({
+    id: "md-toml-frontmatter",
+    title: "Markdown (TOML)",
+    extensions: ["md", "markdown", "mdx"],
+    render: (view, props) => {
+      const key = mdCacheKey(props.directory, props.path);
+      const entry = mdFileCache.get(key);
+      if (!entry) {
+        task.defer(() => loadMdFile(props.directory, props.path));
+        return null;
+      }
+      if (entry.status !== "ready" || !entry.parsed) {
+        return null;
+      }
+
+      const parsed = entry.parsed;
+      const st = mdViewerState.get(key) ?? {
+        sourceMode: false,
+        showAllProps: false,
+        metaOpen: true,
+      };
+      const memoVer = `${changed.Version()}:${entry.version}:${st.sourceMode}:${st.showAllProps}:${st.metaOpen}`;
+
+      return view.Memo(`md-toml:${key}`, memoVer, () => {
+        const propsList = parsed.properties;
+        const propCount = propsList?.length ?? 0;
+        const cut = Boolean(propsList && !st.showAllProps && propCount > 8);
+        const visibleProps = propsList ? (cut ? propsList.slice(0, 6) : propsList) : [];
+
+        const toolbar = ui.row(
+          {
+            w: "full",
+            align: "center",
+            justify: "between",
+            gap: 8,
+            px: 14,
+            py: 6,
+            border: "border-weak",
+            borderWidth: 1,
+          },
+          [
+            ui.row({ align: "center", gap: 6 }, [
+              ui.segmented({
+                value: st.sourceMode ? "source" : "preview",
+                showLabels: true,
+                items: [
+                  { id: "preview", label: "Preview", icon: "eye" },
+                  { id: "source", label: "Source", icon: "code" },
+                ],
+                onChange: view.Handler((ev) => {
+                  mdViewerState.set(key, { ...st, sourceMode: ev.value === "source" });
+                  redraw();
+                }),
+              }),
+              !st.sourceMode
+                ? ui.button({
+                    text: st.metaOpen
+                      ? propsList
+                        ? `Metadata (${propCount})`
+                        : "TOML"
+                      : `Show metadata (${propCount || "TOML"})`,
+                    icon: st.metaOpen ? "chevron-down" : "chevron-right",
+                    size: "small",
+                    variant: "ghost",
+                    onPress: view.Handler(() => {
+                      mdViewerState.set(key, { ...st, metaOpen: !st.metaOpen });
+                      redraw();
+                    }),
+                  })
+                : null,
+            ]),
+            ui.row({ align: "center", gap: 4 }, [
+              ui.button({
+                text: "Copy TOML",
+                icon: "copy",
+                size: "small",
+                variant: "ghost",
+                onPress: view.Handler(() => {
+                  System.CopyText(`+++\n${parsed.rawToml}\n+++`);
+                  Toast.Success("Copied TOML metadata");
+                }),
+              }),
+              ui.iconButton({
+                icon: "refresh",
+                help: "Reload file",
+                size: "small",
+                variant: "ghost",
+                onPress: view.Handler(() => loadMdFile(props.directory, props.path, true)),
+              }),
+            ]),
+          ],
+        );
+
+        const metaSection =
+          !st.sourceMode && st.metaOpen
+            ? propsList && propsList.length > 0
+              ? ui.frame(
+                  {
+                    w: "full",
+                    direction: "col",
+                    gap: 6,
+                    pad: 12,
+                    mb: 16,
+                    radius: 8,
+                    fill: "surface-1",
+                    border: "border-weak",
+                    borderWidth: 1,
+                  },
+                  [
+                    ...visibleProps.map((prop) =>
+                      ui.row({ w: "full", align: "start", gap: 16 }, [
+                        ui.text(prop.key, {
+                          size: 12,
+                          mono: true,
+                          color: "text-weak",
+                          w: 150,
+                          shrink: true,
+                          wrap: true,
+                        }),
+                        ui.text(prop.value, {
+                          size: 12,
+                          mono: prop.code,
+                          selectable: true,
+                          wrap: true,
+                          grow: 1,
+                          shrink: true,
+                        }),
+                      ]),
+                    ),
+                    propCount > 8
+                      ? ui.row({ w: "full", pt: 4 }, [
+                          ui.button({
+                            text: st.showAllProps
+                              ? "Show fewer properties"
+                              : `Show all ${propCount} properties`,
+                            size: "small",
+                            variant: "ghost",
+                            onPress: view.Handler(() => {
+                              mdViewerState.set(key, { ...st, showAllProps: !st.showAllProps });
+                              redraw();
+                            }),
+                          }),
+                        ])
+                      : null,
+                  ],
+                )
+              : parsed.rawToml.trim()
+                ? ui.col({ w: "full", mb: 16 }, [
+                    ui.code({
+                      content: parsed.rawToml,
+                      language: "toml",
+                      wrap: true,
+                      w: "full",
+                    }),
+                  ])
+                : null
+            : null;
+
+        const contentArea = st.sourceMode
+          ? ui.col({ w: "full", pad: 14 }, [
+              ui.code({
+                content: entry.text,
+                language: "markdown",
+                lineNumbers: true,
+                wrap: true,
+                w: "full",
+              }),
+            ])
+          : ui.col({ w: "full", px: 20, py: 16, gap: 6 }, [
+              metaSection,
+              parsed.body.trim()
+                ? ui.markdown({
+                    source: parsed.body,
+                    selectable: true,
+                  })
+                : ui.text("(No Markdown body after TOML metadata.)", {
+                    size: 12,
+                    color: "text-faint",
+                  }),
+            ]);
+
+        return ui.col({ w: "full", h: "full", grow: 1, shrink: true, minH: 0 }, [
+          toolbar,
+          ui.col({ w: "full", h: "full", grow: 1, shrink: true, minH: 0, scrollY: true }, [
+            contentArea,
+          ]),
+        ]);
+      });
+    },
+  });
+
   // --- Side Preview Panel Refresh Button (`session.panel.end`) ---
 
   ctx.AddSlot({
@@ -3264,6 +3565,7 @@ export default plugin.defineWindow((ctx) => {
               tab.Reload();
               return;
             }
+            invalidateMdFileCache();
             Server.Invalidate("/api/fs");
             Toast.Info("Refreshed preview");
           }),

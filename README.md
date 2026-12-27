@@ -15,6 +15,7 @@ OpenCode v2.6+ plugin backed by a Rust SQLite FTS5 engine for searching, organiz
   - **Copy Markdown** in message right-click menus (`session.message`).
   - **Open video links in VLC:** Left-click video links (`AddLinkHandler`) or right-click any message (`Open in VLC…` / `Copy video link`) to launch VLC for local `.mp4`/`.mkv`/etc. paths and streaming URLs, plus command `Open video path or URL in VLC`.
   - **Concatenate queued messages:** `Concat queued (N)` button above the composer (`composer.before`) when 2+ user messages are queued (plus Command Palette action `Concatenate queued messages`), preserving file/agent/skill attachments.
+  - **TOML frontmatter Markdown preview (`AddFileViewer`):** `.md` files starting with `+++ ... +++` render structured metadata properties (with Preview/Source toggle and Copy TOML) cleanly above the Markdown body instead of raw `+++` headings.
   - **Force refresh preview** button in the side preview panel (`session.panel.end`) and prompt inspector (`Alt+I`).
 
 ## Requirements

@@ -647,3 +647,248 @@ export function summarizeRunningJobs(jobs: readonly RunningJobInfo[]): {
     tooltip: `Running in background:\n${previews.slice(0, 4).join("\n")}`,
   };
 }
+
+export interface TomlProperty {
+  readonly key: string;
+  readonly value: string;
+  readonly code: boolean;
+}
+
+export interface TomlFrontmatterSplit {
+  readonly rawToml: string;
+  readonly properties: TomlProperty[] | null;
+  readonly body: string;
+}
+
+function stripTomlComment(line: string): string {
+  let quote: '"' | "'" | null = null;
+  let escape = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote === '"') {
+      if (escape) {
+        escape = false;
+      } else if (ch === "\\") {
+        escape = true;
+      } else if (ch === '"') {
+        quote = null;
+      }
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "#") {
+      return line.slice(0, i).trimEnd();
+    }
+  }
+  return line.trimEnd();
+}
+
+function bracketBalanceDelta(line: string): number {
+  let delta = 0;
+  let quote: '"' | "'" | null = null;
+  let escape = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote === '"') {
+      if (escape) escape = false;
+      else if (ch === "\\") escape = true;
+      else if (ch === '"') quote = null;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "#") break;
+    else if (ch === "[" || ch === "{") delta++;
+    else if (ch === "]" || ch === "}") delta--;
+  }
+  return delta;
+}
+
+function unescapeTomlBasicString(inner: string): string {
+  return inner.replace(/\\(["\\ntr])/g, (_m, ch: string) => {
+    if (ch === "n") return "\n";
+    if (ch === "t") return "\t";
+    if (ch === "r") return "\r";
+    return ch;
+  });
+}
+
+function formatTomlValue(raw: string): { value: string; code: boolean } {
+  const v = raw.trim();
+  if (v.startsWith('"""') && v.endsWith('"""') && v.length >= 6) {
+    const inner = v.slice(3, -3).replace(/^\r?\n/, "");
+    const decoded = unescapeTomlBasicString(inner);
+    return { value: decoded, code: decoded.includes("\n") };
+  }
+  if (v.startsWith("'''") && v.endsWith("'''") && v.length >= 6) {
+    const inner = v.slice(3, -3).replace(/^\r?\n/, "");
+    return { value: inner, code: inner.includes("\n") };
+  }
+  if (v.startsWith('"') && v.endsWith('"') && v.length >= 2) {
+    const decoded = unescapeTomlBasicString(v.slice(1, -1));
+    return { value: decoded, code: decoded.includes("\n") };
+  }
+  if (v.startsWith("'") && v.endsWith("'") && v.length >= 2) {
+    return { value: v.slice(1, -1), code: false };
+  }
+  if (v.startsWith("[") || v.startsWith("{")) {
+    return { value: v.replace(/\s+/g, " "), code: true };
+  }
+  return { value: v, code: false };
+}
+
+function cleanTomlKey(raw: string): string {
+  const t = raw.trim();
+  if (t.startsWith('"') && t.endsWith('"') && t.length >= 2) return t.slice(1, -1);
+  if (t.startsWith("'") && t.endsWith("'") && t.length >= 2) return t.slice(1, -1);
+  return t;
+}
+
+export function parseTomlFrontmatterProperties(toml: string): TomlProperty[] | null {
+  const lines = toml.replace(/\r\n?/g, "\n").split("\n");
+  const out: TomlProperty[] = [];
+  let sectionPrefix = "";
+
+  for (let i = 0; i < lines.length; i++) {
+    const stripped = stripTomlComment(lines[i]).trim();
+    if (!stripped) continue;
+
+    // [section] or [[array_section]]
+    const secMatch = stripped.match(/^\[{1,2}\s*([^\]]+?)\s*\]{1,2}$/);
+    if (secMatch) {
+      sectionPrefix = secMatch[1]
+        .split(".")
+        .map((seg) => cleanTomlKey(seg))
+        .filter(Boolean)
+        .join(".");
+      continue;
+    }
+
+    const eqIdx = stripped.indexOf("=");
+    if (eqIdx <= 0) return null;
+    const rawKey = stripped.slice(0, eqIdx).trim();
+    if (!rawKey) return null;
+    const keyParts = rawKey
+      .split(".")
+      .map((seg) => cleanTomlKey(seg))
+      .filter(Boolean);
+    if (keyParts.length === 0) return null;
+    const fullKey = sectionPrefix ? `${sectionPrefix}.${keyParts.join(".")}` : keyParts.join(".");
+
+    let rawVal = stripped.slice(eqIdx + 1).trim();
+    if (
+      (rawVal.startsWith('"""') && !(rawVal.length >= 6 && rawVal.endsWith('"""'))) ||
+      (rawVal.startsWith("'''") && !(rawVal.length >= 6 && rawVal.endsWith("'''")))
+    ) {
+      const delim = rawVal.slice(0, 3);
+      const chunks = [lines[i].slice(lines[i].indexOf("=") + 1).trimStart()];
+      let closed = false;
+      while (++i < lines.length) {
+        chunks.push(lines[i]);
+        const endIdx = lines[i].indexOf(delim);
+        if (endIdx >= 0) {
+          closed = true;
+          break;
+        }
+      }
+      if (!closed) return null;
+      rawVal = stripTomlComment(chunks.join("\n")).trim();
+    } else if ((rawVal.startsWith("[") || rawVal.startsWith("{")) && bracketBalanceDelta(rawVal) > 0) {
+      let balance = bracketBalanceDelta(rawVal);
+      const chunks = [rawVal];
+      while (balance > 0 && ++i < lines.length) {
+        const part = stripTomlComment(lines[i]).trim();
+        if (!part) continue;
+        chunks.push(part);
+        balance += bracketBalanceDelta(part);
+      }
+      if (balance !== 0) return null;
+      rawVal = chunks.join(" ");
+    }
+
+    const formatted = formatTomlValue(rawVal);
+    out.push({ key: fullKey, value: formatted.value, code: formatted.code });
+  }
+
+  return out;
+}
+
+export function splitTomlFrontmatter(text: string): TomlFrontmatterSplit | null {
+  const norm = (text.startsWith("\uFEFF") ? text.slice(1) : text).replace(/\r\n?/g, "\n");
+  const openMatch = norm.match(/^\+\+\+[ \t]*\n/);
+  if (!openMatch) return null;
+
+  const restStart = openMatch[0].length;
+  const lines = norm.slice(restStart).split("\n");
+  let multilineDelim: '"""' | "'''" | null = null;
+  let closeLineIdx = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (multilineDelim) {
+      if (line.includes(multilineDelim)) multilineDelim = null;
+      continue;
+    }
+    if (/^\+\+\+[ \t]*$/.test(line)) {
+      closeLineIdx = i;
+      break;
+    }
+    const eqIdx = line.indexOf("=");
+    if (eqIdx > 0) {
+      const val = line.slice(eqIdx + 1).trim();
+      if (val.startsWith('"""') && !(val.length >= 6 && val.endsWith('"""'))) {
+        multilineDelim = '"""';
+      } else if (val.startsWith("'''") && !(val.length >= 6 && val.endsWith("'''"))) {
+        multilineDelim = "'''";
+      }
+    }
+  }
+
+  if (closeLineIdx < 0) return null;
+  const rawToml = lines.slice(0, closeLineIdx).join("\n");
+  const body = lines.slice(closeLineIdx + 1).join("\n");
+  const properties = rawToml.trim() ? parseTomlFrontmatterProperties(rawToml) : [];
+  return { rawToml, properties, body };
+}
+
+export function buildFsReadRequest(
+  rawPath: string,
+  directory: string,
+): { relPath: string; directory: string; urlPath: string } {
+  const normPath = rawPath.trim().replace(/\\/g, "/");
+  const normDir = directory.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+
+  let relPath = normPath.replace(/^\.\//, "");
+  let targetDir = normDir;
+
+  if (normPath.startsWith("/")) {
+    if (normDir && (normPath === normDir || normPath.startsWith(`${normDir}/`))) {
+      relPath = normPath.slice(normDir.length + 1);
+      targetDir = normDir;
+    } else {
+      const slash = normPath.lastIndexOf("/");
+      targetDir = slash > 0 ? normPath.slice(0, slash) : "/";
+      relPath = normPath.slice(slash + 1);
+    }
+  }
+
+  const encodedRel = relPath
+    .split("/")
+    .filter(Boolean)
+    .map((s) => encodeURIComponent(s))
+    .join("/");
+  const dirQuery = targetDir ? `?location%5Bdirectory%5D=${encodeURIComponent(targetDir)}` : "";
+  return {
+    relPath,
+    directory: targetDir,
+    urlPath: `/api/fs/read/${encodedRel}${dirQuery}`,
+  };
+}
