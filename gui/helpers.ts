@@ -892,3 +892,240 @@ export function buildFsReadRequest(
     urlPath: `/api/fs/read/${encodedRel}${dirQuery}`,
   };
 }
+
+export interface ParsedLinkTarget {
+  readonly cleanPath: string;
+  readonly hadTrailingSlash: boolean;
+  readonly isExternal: boolean;
+  readonly isHashOnly: boolean;
+  readonly lines?: [number, number];
+  readonly heading?: string;
+}
+
+export function parseLinkTarget(rawHref: string): ParsedLinkTarget {
+  const trimmed = rawHref.trim();
+  if (trimmed.startsWith("#")) {
+    let h = trimmed.slice(1);
+    try {
+      h = decodeURIComponent(h);
+    } catch {
+      // Keep raw fragment if invalid percent-encoding.
+    }
+    return {
+      cleanPath: "",
+      hadTrailingSlash: false,
+      isExternal: false,
+      isHashOnly: true,
+      heading: h || undefined,
+    };
+  }
+
+  const schemeMatch = trimmed.match(/^([a-z][a-z0-9+.-]*):/i);
+  if (schemeMatch && schemeMatch[1].toLowerCase() !== "file") {
+    return {
+      cleanPath: trimmed,
+      hadTrailingSlash: false,
+      isExternal: true,
+      isHashOnly: false,
+    };
+  }
+
+  let body = trimmed;
+  if (/^file:\/\//i.test(body)) {
+    body = body.replace(/^file:\/\//i, "").replace(/^localhost(?=\/)/i, "");
+    body = body.split("?")[0] ?? body;
+  } else {
+    body = body.split("?")[0] ?? body;
+  }
+
+  let heading: string | undefined;
+  let lines: [number, number] | undefined;
+  const hashIdx = body.indexOf("#");
+  if (hashIdx >= 0) {
+    const frag = body.slice(hashIdx + 1);
+    body = body.slice(0, hashIdx);
+    const lMatch = frag.match(/^L(\d+)(?:-L?(\d+))?$/i);
+    if (lMatch) {
+      const a = Number(lMatch[1]);
+      const b = lMatch[2] ? Number(lMatch[2]) : a;
+      lines = [a, Math.max(a, b)];
+    } else if (frag) {
+      try {
+        heading = decodeURIComponent(frag);
+      } catch {
+        heading = frag;
+      }
+    }
+  }
+
+  const lineSuffix = body.match(/^(.*?):(\d+)(?:-(\d+))?$/);
+  if (lineSuffix && !lines) {
+    body = lineSuffix[1];
+    const a = Number(lineSuffix[2]);
+    const b = lineSuffix[3] ? Number(lineSuffix[3]) : a;
+    lines = [a, Math.max(a, b)];
+  }
+
+  try {
+    body = decodeURIComponent(body);
+  } catch {
+    // Keep as-is if invalid percent-encoding.
+  }
+  body = body.replace(/\\/g, "/");
+  const hadTrailingSlash = body.endsWith("/") && body !== "/";
+  return {
+    cleanPath: body,
+    hadTrailingSlash,
+    isExternal: false,
+    isHashOnly: false,
+    lines,
+    heading,
+  };
+}
+
+export function looksLikeHugoLink(rawHref: string): boolean {
+  const parsed = parseLinkTarget(rawHref);
+  if (parsed.isExternal || parsed.isHashOnly || !parsed.cleanPath) return false;
+  return parsed.hadTrailingSlash;
+}
+
+function collapseRelPath(raw: string): string | null {
+  const parts: string[] = [];
+  for (const seg of raw.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (parts.length === 0) return null;
+      parts.pop();
+    } else {
+      parts.push(seg);
+    }
+  }
+  return parts.join("/");
+}
+
+function joinAndCollapse(base: string, rel: string): string | null {
+  const cleanRel = rel.replace(/^\/+/, "");
+  const joined = base ? (cleanRel ? `${base}/${cleanRel}` : base) : cleanRel;
+  return collapseRelPath(joined);
+}
+
+export function buildHugoLinkCandidates(
+  rawHref: string,
+  fromPath?: string,
+  directory?: string,
+): string[] {
+  const parsed = parseLinkTarget(rawHref);
+  if (parsed.isExternal || parsed.isHashOnly || !parsed.cleanPath) return [];
+
+  const normDir = (directory ?? "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  let fromRel = (fromPath ?? "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  if (fromRel.startsWith("/") && normDir && fromRel.startsWith(`${normDir}/`)) {
+    fromRel = fromRel.slice(normDir.length + 1);
+  } else if (fromRel.startsWith("/")) {
+    fromRel = fromRel.replace(/^\/+/, "");
+  }
+
+  const slashIdx = fromRel.lastIndexOf("/");
+  const fsDir = slashIdx >= 0 ? fromRel.slice(0, slashIdx) : "";
+  const isHugoIndex =
+    /(?:^|\/)_?index\.(?:md|markdown)$/i.test(fromRel);
+  const isMdLeaf =
+    !isHugoIndex && /\.(?:md|markdown)$/i.test(fromRel);
+  const hugoUrlDir = isMdLeaf
+    ? fromRel.replace(/\.(?:md|markdown)$/i, "")
+    : fsDir;
+
+  // Locate `<siteRoot>/content` from `fromRel`.
+  let contentRoot: string | null = null;
+  let siteRoot = "";
+  const contentMatch = fromRel.match(/^(.*?)(?:^|\/)content(?:\/|$)/);
+  if (contentMatch) {
+    siteRoot = contentMatch[1].replace(/\/+$/, "");
+    contentRoot = siteRoot ? `${siteRoot}/content` : "content";
+  }
+  const staticRoot = siteRoot ? `${siteRoot}/static` : "static";
+  const siteName = siteRoot
+    ? siteRoot.split("/").filter(Boolean).pop() ?? ""
+    : normDir.split("/").filter(Boolean).pop() ?? "";
+  const sitesParent = siteRoot.includes("/")
+    ? siteRoot.slice(0, siteRoot.lastIndexOf("/"))
+    : "";
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (p: string | null) => {
+    if (!p || seen.has(p)) return;
+    seen.add(p);
+    out.push(p);
+  };
+
+  const expand = (baseTarget: string | null) => {
+    if (baseTarget === null) return;
+    const clean = baseTarget.replace(/\/+$/, "");
+    if (!clean) {
+      add("_index.md");
+      add("index.md");
+      add("README.md");
+      return;
+    }
+    const last = clean.split("/").pop() ?? "";
+    const hasExt = /\.[a-z0-9]{1,8}$/i.test(last);
+    if (hasExt && !parsed.hadTrailingSlash) {
+      add(clean);
+      return;
+    }
+    add(`${clean}.md`);
+    add(`${clean}/_index.md`);
+    add(`${clean}/index.md`);
+    add(`${clean}.markdown`);
+    add(`${clean}/_index.markdown`);
+    add(`${clean}/index.markdown`);
+    add(`${clean}/README.md`);
+    if (!parsed.hadTrailingSlash) add(clean);
+  };
+
+  let target = parsed.cleanPath;
+  if (target.startsWith("/") && normDir && target.startsWith(`${normDir}/`)) {
+    target = target.slice(normDir.length + 1);
+    expand(collapseRelPath(target));
+    return out;
+  }
+
+  if (target.startsWith("/")) {
+    const noLead = target.replace(/^\/+/, "");
+    const cleanNoLead = noLead.replace(/\/+$/, "");
+    const parts = cleanNoLead.split("/").filter(Boolean);
+    if (contentRoot !== null) {
+      expand(joinAndCollapse(contentRoot, cleanNoLead));
+      if (cleanNoLead) add(joinAndCollapse(staticRoot, cleanNoLead));
+    }
+    if (parts.length >= 2) {
+      const first = parts[0];
+      const rest = parts.slice(1).join("/");
+      if (contentRoot !== null && siteName && first === siteName) {
+        expand(joinAndCollapse(contentRoot, rest));
+        add(joinAndCollapse(staticRoot, rest));
+      }
+      if (sitesParent) {
+        expand(joinAndCollapse(`${sitesParent}/${first}/content`, rest));
+        add(joinAndCollapse(`${sitesParent}/${first}/static`, rest));
+      }
+      expand(joinAndCollapse(`${first}/content`, rest));
+      add(joinAndCollapse(`${first}/static`, rest));
+    }
+    expand(collapseRelPath(cleanNoLead));
+    return out;
+  }
+
+  if (hugoUrlDir && hugoUrlDir !== fsDir) {
+    expand(joinAndCollapse(hugoUrlDir, target));
+  }
+  if (fsDir) {
+    expand(joinAndCollapse(fsDir, target));
+  }
+  if (contentRoot !== null) {
+    expand(joinAndCollapse(contentRoot, target));
+  }
+  expand(collapseRelPath(target));
+  return out;
+}

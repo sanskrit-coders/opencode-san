@@ -6,6 +6,7 @@ import {
   buildConcatenatedPromptPayload,
   buildDateTree,
   buildFsReadRequest,
+  buildHugoLinkCandidates,
   extractMessageMarkdown,
   extractQueuedUserItems,
   extractVideoTargetsFromMessage,
@@ -13,6 +14,7 @@ import {
   formatDateTime,
   hasQueuedControlItems,
   isVideoLink,
+  looksLikeHugoLink,
   matchesBookmarkFilter,
   parseRunningJobsResponse,
   resolveVlcTarget,
@@ -307,5 +309,37 @@ describe("opencode-san v2.6+ manifest and plugin wiring", () => {
       directory: "/home/v/gitland",
       urlPath: "/api/fs/read/notes/a%20b.md?location%5Bdirectory%5D=%2Fhome%2Fv%2Fgitland",
     });
+
+    // Hugo leaf page `whatsapp.md` -> URL `/janaH/xetrashaH/whatsapp/`, so `../../suvarNaprastha-laxmInArAyaNaH/`
+    // resolves to `.../content/janaH/suvarNaprastha-laxmInArAyaNaH.md` (or `/_index.md`).
+    expect(looksLikeHugoLink("../../suvarNaprastha-laxmInArAyaNaH/")).toBe(true);
+    expect(looksLikeHugoLink("/usr/bin/opencode")).toBe(false);
+    const leafCandidates = buildHugoLinkCandidates(
+      "../../suvarNaprastha-laxmInArAyaNaH/",
+      "vishvAsa/rahaShTippanyaH/content/janaH/xetrashaH/whatsapp.md",
+      "/home/vvasuki/gitland",
+    );
+    expect(leafCandidates[0]).toBe(
+      "vishvAsa/rahaShTippanyaH/content/janaH/suvarNaprastha-laxmInArAyaNaH.md",
+    );
+    expect(leafCandidates).toContain(
+      "vishvAsa/rahaShTippanyaH/content/janaH/suvarNaprastha-laxmInArAyaNaH/_index.md",
+    );
+
+    // Hugo section `_index.md` -> URL `/AgamaH_vaiShNavaH/meta/`, plus root-relative `/AgamaH_vaiShNavaH/meta/xAtra/`
+    const rootCandidates = buildHugoLinkCandidates(
+      "/AgamaH_vaiShNavaH/meta/xAtra/",
+      "vishvAsa/AgamaH_vaiShNavaH/content/meta/_index.md",
+      "/home/vvasuki/gitland",
+    );
+    expect(rootCandidates).toContain("vishvAsa/AgamaH_vaiShNavaH/content/meta/xAtra.md");
+
+    // Cross-site Hugo link `/AgamaH_vaiShNavaH/meta/xAtra/` from sibling repo `rAmAnujIyam`
+    const crossSiteCandidates = buildHugoLinkCandidates(
+      "/AgamaH_vaiShNavaH/meta/xAtra/",
+      "vishvAsa/rAmAnujIyam/content/tattvam/_index.md",
+      "/home/vvasuki/gitland",
+    );
+    expect(crossSiteCandidates).toContain("vishvAsa/AgamaH_vaiShNavaH/content/meta/xAtra.md");
   });
 });

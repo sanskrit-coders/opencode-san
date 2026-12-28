@@ -5,6 +5,7 @@ import {
   buildConcatenatedPromptPayload,
   buildDateTree,
   buildFsReadRequest,
+  buildHugoLinkCandidates,
   colorHex,
   extractMessageMarkdown,
   extractQueuedUserItems,
@@ -15,9 +16,11 @@ import {
   GROUP_COLORS,
   hasQueuedControlItems,
   isVideoLink,
+  looksLikeHugoLink,
   matchesBookmarkFilter,
   nextColor,
   pad2,
+  parseLinkTarget,
   parseRunningJobsResponse,
   resolveVlcTarget,
   shortDir,
@@ -3261,6 +3264,90 @@ export default plugin.defineWindow((ctx) => {
   const mdFileCache = new Map<string, MdFileEntry>();
   const mdViewerState = new Map<string, { sourceMode: boolean; showAllProps: boolean; metaOpen: boolean }>();
   let mdCacheEpoch = 0;
+  let lastViewedFile: { path: string; directory: string } | null = null;
+
+  async function resolveExistingWorkspaceFile(
+    candidates: readonly string[],
+    directory: string,
+  ): Promise<string | null> {
+    for (const cand of candidates) {
+      try {
+        const st = await Workspace.StatAsync(cand);
+        if (st.exists && !st.isDir) return cand;
+      } catch {
+        // Continue checking remaining candidates.
+      }
+    }
+    if (Server.IsLive() && directory) {
+      for (const cand of candidates.slice(0, 6)) {
+        try {
+          const req = buildFsReadRequest(cand, directory);
+          const res = await Server.RequestAsync<unknown>("GET", req.urlPath);
+          if (res.ok) return cand;
+        } catch {
+          // Continue.
+        }
+      }
+    }
+    return null;
+  }
+
+  async function openMarkdownLink(
+    rawHref: string,
+    fromPath?: string,
+    directory?: string,
+    sessionId?: string,
+  ) {
+    const href = rawHref.trim();
+    if (!href) return;
+    const baseDir = directory || Sessions.Routed()?.directory || "";
+    if (isVideoLink(href)) {
+      const fromParent = fromPath && fromPath.includes("/") ? fromPath.slice(0, fromPath.lastIndexOf("/")) : "";
+      const videoBase = fromParent
+        ? fromParent.startsWith("/")
+          ? fromParent
+          : baseDir
+            ? `${baseDir.replace(/\/+$/, "")}/${fromParent}`
+            : fromParent
+        : baseDir;
+      launchVlc(href, videoBase);
+      return;
+    }
+
+    const parsed = parseLinkTarget(href);
+    if (parsed.isExternal) {
+      System.OpenExternal(href);
+      return;
+    }
+    if (parsed.isHashOnly) {
+      Toast.Info("Section anchor", parsed.heading ? `#${parsed.heading}` : href);
+      return;
+    }
+
+    const candidates = buildHugoLinkCandidates(href, fromPath, baseDir);
+    const resolved = await resolveExistingWorkspaceFile(candidates, baseDir);
+    if (!resolved) {
+      Toast.Info("Linked file not found", href);
+      return;
+    }
+
+    if (isVideoLink(resolved)) {
+      launchVlc(resolved, baseDir);
+      return;
+    }
+
+    const sid = sessionId || Sessions.Routed()?.id;
+    if (sid) {
+      lastViewedFile = { path: resolved, directory: baseDir };
+      Workspace.OpenFile(
+        sid,
+        resolved,
+        parsed.lines ? { startLine: parsed.lines[0], endLine: parsed.lines[1] } : undefined,
+      );
+    } else {
+      Toast.Info("Resolved Hugo target", resolved);
+    }
+  }
 
   function mdCacheKey(directory: string, filePath: string): string {
     return `${directory}\0${filePath}`;
@@ -3362,6 +3449,7 @@ export default plugin.defineWindow((ctx) => {
     render: (view, props) => {
       const key = mdCacheKey(props.directory, props.path);
       const entry = mdFileCache.get(key);
+      lastViewedFile = { path: props.path, directory: props.directory };
       if (!entry) {
         task.defer(() => loadMdFile(props.directory, props.path));
         return null;
@@ -3529,6 +3617,16 @@ export default plugin.defineWindow((ctx) => {
                 ? ui.markdown({
                     source: parsed.body,
                     selectable: true,
+                    onLink: view.Handler((ev) => {
+                      if (ev.href) {
+                        void openMarkdownLink(
+                          ev.href,
+                          props.path,
+                          props.directory,
+                          props.sessionId,
+                        );
+                      }
+                    }),
                   })
                 : ui.text("(No Markdown body after TOML metadata.)", {
                     size: 12,
@@ -3670,7 +3768,7 @@ export default plugin.defineWindow((ctx) => {
     run: (_messageId, _context) => openExplorerDialog("sessions"),
   });
 
-  // --- Video Link Handler (Open in VLC) ---
+  // --- Video Link Handler (Open in VLC) & Hugo Page Link Handler ---
 
   ctx.AddLinkHandler({
     id: "vlc-video",
@@ -3678,6 +3776,19 @@ export default plugin.defineWindow((ctx) => {
     match: (link) => isVideoLink(link.href),
     exists: (link) => isVideoLink(link.href),
     open: (link) => launchVlc(link.href, link.base ?? Sessions.Routed()?.directory),
+  });
+
+  ctx.AddLinkHandler({
+    id: "hugo-page",
+    priority: 40,
+    match: (link) => looksLikeHugoLink(link.href),
+    exists: (link) => looksLikeHugoLink(link.href),
+    open: (link) => {
+      const fromPath = link.base || lastViewedFile?.path;
+      const dir =
+        lastViewedFile?.directory || Sessions.Routed()?.directory || "";
+      void openMarkdownLink(link.href, fromPath, dir, link.sessionId);
+    },
   });
 
   // --- Commands & Titlebar Item ---
