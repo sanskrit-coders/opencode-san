@@ -6,6 +6,7 @@ import {
   buildDateTree,
   buildFsReadRequest,
   buildHugoLinkCandidates,
+  collectDetailsIds,
   colorHex,
   extractMessageMarkdown,
   extractQueuedUserItems,
@@ -14,6 +15,7 @@ import {
   formatDate,
   formatDateTime,
   GROUP_COLORS,
+  hasDetailsTags,
   hasQueuedControlItems,
   isVideoLink,
   looksLikeHugoLink,
@@ -21,6 +23,7 @@ import {
   nextColor,
   pad2,
   parseLinkTarget,
+  parseMarkdownDetailsSegments,
   parseRunningJobsResponse,
   resolveVlcTarget,
   shortDir,
@@ -31,6 +34,7 @@ import {
   summarizeRunningJobs,
   type BookmarkedSession,
   type BookmarkGroup,
+  type MarkdownSegment,
   type RunningJobInfo,
   type SessionSearchItem,
   type TomlFrontmatterSplit,
@@ -3258,13 +3262,77 @@ export default plugin.defineWindow((ctx) => {
     status: "loading" | "ready" | "error";
     text: string;
     parsed: TomlFrontmatterSplit | null;
+    details: MarkdownSegment[] | null;
     version: number;
   }
 
   const mdFileCache = new Map<string, MdFileEntry>();
   const mdViewerState = new Map<string, { sourceMode: boolean; showAllProps: boolean; metaOpen: boolean }>();
+  const detailsOpenMap = new Map<string, boolean>();
+  let detailsStateVersion = 0;
   let mdCacheEpoch = 0;
   let lastViewedFile: { path: string; directory: string } | null = null;
+
+  async function openInVscode(rawTargetPath: string, line?: number) {
+    const trimmed = rawTargetPath.trim();
+    if (!trimmed) {
+      Toast.Info("No folder or file to open in VSCode");
+      return;
+    }
+    let windowTarget: string | undefined;
+    let resolvedTarget = trimmed;
+    try {
+      const res = await callRpc<{ windowTarget?: string; resolvedTarget: string }>(
+        "resolveVscodeWindow",
+        { targetPath: trimmed },
+      );
+      windowTarget = res.windowTarget;
+      resolvedTarget = res.resolvedTarget || trimmed;
+    } catch {
+      // Fallback cleanly if RPC is unavailable.
+    }
+
+    const sameAsWindow = Boolean(windowTarget && resolvedTarget === windowTarget);
+    const fileArg = line ? `${resolvedTarget}:${line}` : resolvedTarget;
+    const cliArgs: string[] = [];
+    if (windowTarget) {
+      cliArgs.push(windowTarget);
+      if (!sameAsWindow) {
+        if (line) cliArgs.push("-g");
+        cliArgs.push(fileArg);
+      }
+    } else {
+      cliArgs.push("-r");
+      if (line) cliArgs.push("-g");
+      cliArgs.push(fileArg);
+    }
+
+    const program =
+      App.Platform === "macos"
+        ? "open"
+        : App.Platform === "windows"
+          ? "code.cmd"
+          : "code";
+    const args =
+      App.Platform === "macos"
+        ? ["-a", "Visual Studio Code", "--args", ...cliArgs]
+        : cliArgs;
+
+    Toast.Info(
+      windowTarget ? "Opening in existing VSCode window" : "Opening in VSCode",
+      windowTarget ? `${shortDir(windowTarget)} → ${shortDir(resolvedTarget)}` : shortDir(resolvedTarget),
+    );
+    const proc = Process.Spawn({
+      program,
+      args,
+      detached: true,
+    });
+    proc.Exited.Once((exit) => {
+      if (exit.error || (exit.code !== undefined && exit.code !== 0)) {
+        Toast.Error("Failed to open in VSCode", exit.error || `code exited with code ${exit.code}`);
+      }
+    });
+  }
 
   async function resolveExistingWorkspaceFile(
     candidates: readonly string[],
@@ -3363,6 +3431,7 @@ export default plugin.defineWindow((ctx) => {
       status: "loading",
       text: existing?.text ?? "",
       parsed: existing?.parsed ?? null,
+      details: existing?.details ?? null,
       version: reqVersion,
     });
     if (mdFileCache.size > 64) {
@@ -3389,19 +3458,37 @@ export default plugin.defineWindow((ctx) => {
         const cur = mdFileCache.get(key);
         if (cur && cur.version !== reqVersion) return;
         if (text === null) {
-          mdFileCache.set(key, { status: "error", text: "", parsed: null, version: reqVersion });
+          mdFileCache.set(key, {
+            status: "error",
+            text: "",
+            parsed: null,
+            details: null,
+            version: reqVersion,
+          });
         } else {
+          const parsed = splitTomlFrontmatter(text);
+          const bodyForDetails = parsed ? parsed.body : text;
+          const details = hasDetailsTags(bodyForDetails)
+            ? parseMarkdownDetailsSegments(bodyForDetails)
+            : null;
           mdFileCache.set(key, {
             status: "ready",
             text,
-            parsed: splitTomlFrontmatter(text),
+            parsed,
+            details,
             version: reqVersion,
           });
         }
       } catch {
         const cur = mdFileCache.get(key);
         if (cur && cur.version === reqVersion) {
-          mdFileCache.set(key, { status: "error", text: "", parsed: null, version: reqVersion });
+          mdFileCache.set(key, {
+            status: "error",
+            text: "",
+            parsed: null,
+            details: null,
+            version: reqVersion,
+          });
         }
       } finally {
         redraw();
@@ -3454,23 +3541,94 @@ export default plugin.defineWindow((ctx) => {
         task.defer(() => loadMdFile(props.directory, props.path));
         return null;
       }
-      if (entry.status !== "ready" || !entry.parsed) {
+      if (entry.status !== "ready" || (!entry.parsed && !entry.details)) {
         return null;
       }
 
       const parsed = entry.parsed;
+      const detailsSegs = entry.details;
+      const detailsIds = detailsSegs ? collectDetailsIds(detailsSegs) : [];
+      const anyDetailsOpen = detailsIds.some((id) => {
+        const k = `${key}\0${id}`;
+        return detailsOpenMap.has(k) ? detailsOpenMap.get(k)! : false;
+      });
       const st = mdViewerState.get(key) ?? {
         sourceMode: false,
         showAllProps: false,
         metaOpen: true,
       };
-      const memoVer = `${changed.Version()}:${entry.version}:${st.sourceMode}:${st.showAllProps}:${st.metaOpen}`;
+      const memoVer = `${changed.Version()}:${entry.version}:${detailsStateVersion}:${st.sourceMode}:${st.showAllProps}:${st.metaOpen}`;
+
+      const renderMdSegments = (segs: readonly MarkdownSegment[]): UiNode[] =>
+        segs.map((seg) => {
+          if (seg.kind === "markdown") {
+            return ui.markdown({
+              source: seg.source,
+              selectable: true,
+              onLink: view.Handler((ev) => {
+                if (ev.href) {
+                  void openMarkdownLink(
+                    ev.href,
+                    props.path,
+                    props.directory,
+                    props.sessionId,
+                  );
+                }
+              }),
+            });
+          }
+          const dKey = `${key}\0${seg.id}`;
+          const isOpen = detailsOpenMap.has(dKey) ? detailsOpenMap.get(dKey)! : seg.open;
+          return ui.frame(
+            {
+              key: `dtl-${seg.id}`,
+              w: "full",
+              my: 4,
+              px: 10,
+              py: 6,
+              radius: 6,
+              fill: "surface-1",
+              border: "border-weak",
+              borderWidth: 1,
+            },
+            [
+              ui.collapsible(
+                {
+                  title: seg.summary,
+                  open: isOpen,
+                  size: "small",
+                  arrow: "start",
+                  ghost: true,
+                  onToggle: view.Handler((ev) => {
+                    detailsOpenMap.set(dKey, ev.open ?? !isOpen);
+                    detailsStateVersion += 1;
+                    redraw();
+                  }),
+                },
+                [
+                  ui.col(
+                    { w: "full", pt: 4, pl: 12, gap: 6 },
+                    seg.children.length > 0
+                      ? renderMdSegments(seg.children)
+                      : [ui.text("(Empty)", { size: 11, color: "text-faint" })],
+                  ),
+                ],
+              ),
+            ],
+          );
+        });
 
       return view.Memo(`md-toml:${key}`, memoVer, () => {
-        const propsList = parsed.properties;
+        const propsList = parsed?.properties ?? null;
         const propCount = propsList?.length ?? 0;
         const cut = Boolean(propsList && !st.showAllProps && propCount > 8);
         const visibleProps = propsList ? (cut ? propsList.slice(0, 6) : propsList) : [];
+        const bodySource = parsed ? parsed.body : entry.text;
+        const absFilePath = props.path.startsWith("/")
+          ? props.path
+          : props.directory
+            ? `${props.directory.replace(/\/+$/, "")}/${props.path.replace(/^\.\//, "")}`
+            : props.path;
 
         const toolbar = ui.row(
           {
@@ -3497,7 +3655,7 @@ export default plugin.defineWindow((ctx) => {
                   redraw();
                 }),
               }),
-              !st.sourceMode
+              !st.sourceMode && parsed
                 ? ui.button({
                     text: st.metaOpen
                       ? propsList
@@ -3513,17 +3671,44 @@ export default plugin.defineWindow((ctx) => {
                     }),
                   })
                 : null,
+              !st.sourceMode && detailsIds.length > 0
+                ? ui.button({
+                    text: anyDetailsOpen
+                      ? `Collapse (${detailsIds.length})`
+                      : `Expand (${detailsIds.length})`,
+                    icon: anyDetailsOpen ? "collapse" : "expand",
+                    size: "small",
+                    variant: "ghost",
+                    onPress: view.Handler(() => {
+                      const next = !anyDetailsOpen;
+                      for (const id of detailsIds) {
+                        detailsOpenMap.set(`${key}\0${id}`, next);
+                      }
+                      detailsStateVersion += 1;
+                      redraw();
+                    }),
+                  })
+                : null,
             ]),
             ui.row({ align: "center", gap: 4 }, [
-              ui.button({
-                text: "Copy TOML",
-                icon: "copy",
+              parsed
+                ? ui.button({
+                    text: "Copy TOML",
+                    icon: "copy",
+                    size: "small",
+                    variant: "ghost",
+                    onPress: view.Handler(() => {
+                      System.CopyText(`+++\n${parsed.rawToml}\n+++`);
+                      Toast.Success("Copied TOML metadata");
+                    }),
+                  })
+                : null,
+              ui.iconButton({
+                icon: "code-lines",
+                help: "Open in VSCode (existing window if open)",
                 size: "small",
                 variant: "ghost",
-                onPress: view.Handler(() => {
-                  System.CopyText(`+++\n${parsed.rawToml}\n+++`);
-                  Toast.Success("Copied TOML metadata");
-                }),
+                onPress: view.Handler(() => void openInVscode(absFilePath)),
               }),
               ui.iconButton({
                 icon: "refresh",
@@ -3537,7 +3722,7 @@ export default plugin.defineWindow((ctx) => {
         );
 
         const metaSection =
-          !st.sourceMode && st.metaOpen
+          !st.sourceMode && st.metaOpen && parsed
             ? propsList && propsList.length > 0
               ? ui.frame(
                   {
@@ -3613,25 +3798,27 @@ export default plugin.defineWindow((ctx) => {
             ])
           : ui.col({ w: "full", px: 20, py: 16, gap: 6 }, [
               metaSection,
-              parsed.body.trim()
-                ? ui.markdown({
-                    source: parsed.body,
-                    selectable: true,
-                    onLink: view.Handler((ev) => {
-                      if (ev.href) {
-                        void openMarkdownLink(
-                          ev.href,
-                          props.path,
-                          props.directory,
-                          props.sessionId,
-                        );
-                      }
+              detailsSegs && detailsSegs.length > 0
+                ? ui.col({ w: "full", gap: 6 }, renderMdSegments(detailsSegs))
+                : bodySource.trim()
+                  ? ui.markdown({
+                      source: bodySource,
+                      selectable: true,
+                      onLink: view.Handler((ev) => {
+                        if (ev.href) {
+                          void openMarkdownLink(
+                            ev.href,
+                            props.path,
+                            props.directory,
+                            props.sessionId,
+                          );
+                        }
+                      }),
+                    })
+                  : ui.text("(No Markdown body after TOML metadata.)", {
+                      size: 12,
+                      color: "text-faint",
                     }),
-                  })
-                : ui.text("(No Markdown body after TOML metadata.)", {
-                    size: 12,
-                    color: "text-faint",
-                  }),
             ]);
 
         return ui.col({ w: "full", h: "full", grow: 1, shrink: true, minH: 0 }, [
@@ -3644,7 +3831,35 @@ export default plugin.defineWindow((ctx) => {
     },
   });
 
-  // --- Side Preview Panel Refresh Button (`session.panel.end`) ---
+  // --- Side Preview Panel Refresh & Open-in-VSCode Buttons (`session.panel.end`) ---
+
+  ctx.AddSlot({
+    id: "preview-open-vscode",
+    at: "session.panel.end",
+    order: 89,
+    render: (view, props) =>
+      view.Memo(`preview-vscode:${props.sessionId ?? ""}`, changed.Version(), () =>
+        ui.iconButton({
+          icon: "code-lines",
+          help: "Open in VSCode (existing window if open)",
+          size: "small",
+          variant: "ghost",
+          onPress: view.Handler(() => {
+            const dir = props.directory || Sessions.Routed()?.directory || "";
+            const file = lastViewedFile;
+            const target =
+              file && (!dir || !file.directory || file.directory === dir)
+                ? file.path.startsWith("/")
+                  ? file.path
+                  : dir
+                    ? `${dir.replace(/\/+$/, "")}/${file.path.replace(/^\.\//, "")}`
+                    : file.path
+                : dir;
+            void openInVscode(target);
+          }),
+        }),
+      ),
+  });
 
   ctx.AddSlot({
     id: "preview-refresh",
@@ -3691,6 +3906,29 @@ export default plugin.defineWindow((ctx) => {
     title: "Inspect prompts",
     icon: "comment",
     run: (sessionId) => openPromptsDialog({ sessionId }),
+  });
+
+  ctx.AddMenuItem({
+    id: "row-open-vscode",
+    menu: "session.row",
+    title: "Open in VSCode",
+    icon: "code-lines",
+    run: (sessionId) => {
+      const dir = Sessions.Get(sessionId)?.directory ?? Sessions.Routed()?.directory ?? "";
+      void openInVscode(dir);
+    },
+  });
+
+  ctx.AddMenuItem({
+    id: "msg-open-vscode",
+    menu: "session.message",
+    title: "Open in VSCode",
+    icon: "code-lines",
+    run: (_messageId, context) => {
+      const sid = context?.sessionId ?? Sessions.Routed()?.id;
+      const dir = (sid ? Sessions.Get(sid)?.directory : undefined) ?? Sessions.Routed()?.directory ?? "";
+      void openInVscode(dir);
+    },
   });
 
   ctx.AddMenuItem({
@@ -3881,6 +4119,27 @@ export default plugin.defineWindow((ctx) => {
         return;
       }
       void concatenateQueuedMessages(s.id, s.serverId);
+    },
+  });
+
+  ctx.AddCommand({
+    id: "open-in-vscode",
+    title: "Open in VSCode (existing window if open)",
+    description: "Open the active session directory or previewed file in an existing matching VSCode window",
+    keywords: "vscode code editor open workspace window",
+    section: "session",
+    requiresSession: true,
+    run: () => {
+      const s = Sessions.Routed();
+      const dir = s?.directory || "";
+      const target = lastViewedFile
+        ? lastViewedFile.path.startsWith("/")
+          ? lastViewedFile.path
+          : dir
+            ? `${dir.replace(/\/+$/, "")}/${lastViewedFile.path.replace(/^\.\//, "")}`
+            : lastViewedFile.path
+        : dir;
+      void openInVscode(target);
     },
   });
 

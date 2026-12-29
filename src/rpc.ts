@@ -71,6 +71,15 @@ export interface FindUnfinishedOutput {
   readonly matches: readonly UnfinishedSessionMatch[];
 }
 
+export interface ResolveVscodeWindowInput {
+  readonly targetPath: string;
+}
+
+export interface ResolveVscodeWindowOutput {
+  readonly windowTarget?: string;
+  readonly resolvedTarget: string;
+}
+
 export const SessionSearchRpc = Rpc.define({
   id: "opencode-san.session-search",
   methods: {
@@ -211,6 +220,25 @@ export const SessionSearchRpc = Rpc.define({
           },
         },
         required: ["scanned", "model", "matches"],
+        additionalProperties: false,
+      },
+    },
+    resolveVscodeWindow: {
+      input: {
+        type: "object",
+        properties: {
+          targetPath: { type: "string" },
+        },
+        required: ["targetPath"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          windowTarget: { type: "string" },
+          resolvedTarget: { type: "string" },
+        },
+        required: ["resolvedTarget"],
         additionalProperties: false,
       },
     },

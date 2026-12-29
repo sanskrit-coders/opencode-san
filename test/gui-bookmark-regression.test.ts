@@ -7,15 +7,18 @@ import {
   buildDateTree,
   buildFsReadRequest,
   buildHugoLinkCandidates,
+  collectDetailsIds,
   extractMessageMarkdown,
   extractQueuedUserItems,
   extractVideoTargetsFromMessage,
   extractVideoTargetsFromText,
   formatDateTime,
+  hasDetailsTags,
   hasQueuedControlItems,
   isVideoLink,
   looksLikeHugoLink,
   matchesBookmarkFilter,
+  parseMarkdownDetailsSegments,
   parseRunningJobsResponse,
   resolveVlcTarget,
   sortGroupsReverseChronological,
@@ -23,6 +26,11 @@ import {
   summarizeRunningJobs,
   type RunningJobInfo,
 } from "../gui/helpers.js";
+import {
+  findBestOpenVscodeWindow,
+  resolveVscodeOpenTarget,
+  stripJsonComments,
+} from "../src/vscode.js";
 
 const initSrc = fs.readFileSync(
   path.resolve(import.meta.dir, "../gui/init.ts"),
@@ -284,6 +292,117 @@ describe("opencode-san v2.6+ manifest and plugin wiring", () => {
     expect(initSrc).toContain('"ctrl+a"');
     expect(initSrc).toContain("ctx.AddFileViewer({");
     expect(initSrc).toContain("splitTomlFrontmatter(");
+    expect(initSrc).toContain("ui.collapsible(");
+    expect(initSrc).toContain('id: "msg-open-vscode"');
+    expect(initSrc).toContain('"resolveVscodeWindow"');
+  });
+
+  test("details parser handles nested <details><summary> blocks and ignores code fences", () => {
+    const sample = [
+      "Intro paragraph.",
+      "",
+      "```html",
+      "<details><summary>ignore me</summary>code</details>",
+      "```",
+      "",
+      '<details open><summary>विश्वास-प्रस्तुतिः</summary>',
+      "",
+      "<details><summary>मूलम्</summary>",
+      "अभि᳓-तिष्ठ पृतन्यतः᳓ ।",
+      "</details>",
+      "",
+      "</details>",
+      "",
+      "Outro.",
+    ].join("\n");
+
+    expect(hasDetailsTags("```html\n<details></details>\n```")).toBe(false);
+    expect(hasDetailsTags(sample)).toBe(true);
+
+    const segs = parseMarkdownDetailsSegments(sample);
+    expect(segs.length).toBe(3);
+    expect(segs[0].kind).toBe("markdown");
+    expect(segs[1].kind).toBe("details");
+    if (segs[1].kind === "details") {
+      expect(segs[1].summary).toBe("विश्वास-प्रस्तुतिः");
+      expect(segs[1].open).toBe(true);
+      expect(segs[1].children.length).toBe(1);
+      const nested = segs[1].children[0];
+      expect(nested.kind).toBe("details");
+      if (nested.kind === "details") {
+        expect(nested.summary).toBe("मूलम्");
+        expect(nested.open).toBe(false);
+        expect(nested.children[0]).toEqual({
+          kind: "markdown",
+          source: "\nअभि᳓-तिष्ठ पृतन्यतः᳓ ।\n",
+        });
+      }
+    }
+    expect(collectDetailsIds(segs)).toEqual(["d0", "d1"]);
+  });
+
+  test("VSCode window resolver picks the open window with the most specific containing folder", () => {
+    const windows = [
+      {
+        openArg: "/home/u/gitland",
+        isWorkspace: false,
+        folders: ["/home/u/gitland"],
+      },
+      {
+        openArg: "/home/u/gitland/vscode-projects/vedAdi.code-workspace",
+        isWorkspace: true,
+        folders: ["/home/u/gitland/vishvAsa", "/home/u/gitland/sanskrit"],
+      },
+      {
+        openArg: "/home/u/gitland/vscode-projects/coders.code-workspace",
+        isWorkspace: true,
+        isLastActive: true,
+        folders: ["/home/u/gitland/sanskrit-coders"],
+      },
+    ];
+
+    expect(
+      findBestOpenVscodeWindow("/home/u/gitland/vishvAsa/rahaShTippanyaH/content/a.md", windows),
+    ).toBe("/home/u/gitland/vscode-projects/vedAdi.code-workspace");
+    expect(
+      findBestOpenVscodeWindow("/home/u/gitland/sanskrit-coders/opencode-san/gui/init.ts", windows),
+    ).toBe("/home/u/gitland/vscode-projects/coders.code-workspace");
+    expect(findBestOpenVscodeWindow("/tmp/unrelated.txt", windows)).toBeNull();
+
+    // JSONC stripping for .code-workspace files
+    expect(
+      JSON.parse(stripJsonComments('{ // c\n "folders": [{"path": "../a",}], }')),
+    ).toEqual({ folders: [{ path: "../a" }] });
+
+    // End-to-end against temp storage.json + .code-workspace
+    const tmpDir = fs.mkdtempSync("/tmp/opencode/vscode_test_");
+    try {
+      const wsDir = path.join(tmpDir, "projects");
+      const repoDir = path.join(tmpDir, "vishvAsa");
+      fs.mkdirSync(wsDir, { recursive: true });
+      fs.mkdirSync(repoDir, { recursive: true });
+      const wsFile = path.join(wsDir, "vedAdi.code-workspace");
+      fs.writeFileSync(wsFile, JSON.stringify({ folders: [{ path: "../vishvAsa" }] }));
+      const storageFile = path.join(tmpDir, "storage.json");
+      fs.writeFileSync(
+        storageFile,
+        JSON.stringify({
+          windowsState: {
+            openedWindows: [
+              { folder: `file://${tmpDir}` },
+              { workspaceIdentifier: { configURIPath: `file://${wsFile}` } },
+            ],
+          },
+        }),
+      );
+      const target = path.join(repoDir, "note.md");
+      expect(resolveVscodeOpenTarget(target, storageFile)).toEqual({
+        windowTarget: wsFile,
+        resolvedTarget: target,
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   test("TOML frontmatter helpers parse Hugo +++ metadata cleanly and ignore non-TOML markdown", () => {

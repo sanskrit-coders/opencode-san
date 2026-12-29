@@ -1129,3 +1129,238 @@ export function buildHugoLinkCandidates(
   expand(collapseRelPath(target));
   return out;
 }
+
+export type MarkdownSegment =
+  | { readonly kind: "markdown"; readonly source: string }
+  | {
+      readonly kind: "details";
+      readonly id: string;
+      readonly summary: string;
+      readonly open: boolean;
+      readonly children: MarkdownSegment[];
+    };
+
+function decodeBasicEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function cleanSummaryHtml(raw: string): string {
+  return decodeBasicEntities(raw.replace(/<[^>]+>/g, " "))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+interface DetailsToken {
+  readonly kind: "open" | "close";
+  readonly start: number;
+  readonly end: number;
+  readonly openAttr: boolean;
+}
+
+function findDetailsTokensOutsideCode(src: string): DetailsToken[] {
+  const tokens: DetailsToken[] = [];
+  let i = 0;
+  let atLineStart = true;
+  let fenceChar: string | null = null;
+  let fenceLen = 0;
+
+  while (i < src.length) {
+    if (atLineStart) {
+      const lineEndIdx = src.indexOf("\n", i);
+      const lineEnd = lineEndIdx >= 0 ? lineEndIdx : src.length;
+      const line = src.slice(i, lineEnd);
+      const trimmed = line.trimStart();
+      const first = trimmed[0];
+      if (fenceChar) {
+        if (first === fenceChar) {
+          let run = 0;
+          while (run < trimmed.length && trimmed[run] === fenceChar) run++;
+          if (run >= fenceLen && trimmed.slice(run).trim() === "") {
+            fenceChar = null;
+            fenceLen = 0;
+          }
+        }
+        i = lineEndIdx >= 0 ? lineEndIdx + 1 : src.length;
+        atLineStart = true;
+        continue;
+      }
+      if (first === "`" || first === "~") {
+        let run = 0;
+        while (run < trimmed.length && trimmed[run] === first) run++;
+        if (run >= 3 && (first === "~" || !trimmed.slice(run).includes("`"))) {
+          fenceChar = first;
+          fenceLen = run;
+          i = lineEndIdx >= 0 ? lineEndIdx + 1 : src.length;
+          atLineStart = true;
+          continue;
+        }
+      }
+    }
+
+    const ch = src[i];
+    if (ch === "\n") {
+      atLineStart = true;
+      i++;
+      continue;
+    }
+    atLineStart = false;
+
+    if (ch === "`") {
+      let ticks = 0;
+      while (i + ticks < src.length && src[i + ticks] === "`") ticks++;
+      const closeIdx = src.indexOf("`".repeat(ticks), i + ticks);
+      if (closeIdx >= 0) {
+        i = closeIdx + ticks;
+        continue;
+      }
+    }
+
+    if (ch === "<") {
+      const rest = src.slice(i);
+      const openMatch = rest.match(/^<details(?:\s+([^>]*))?>/i);
+      if (openMatch) {
+        const attrs = openMatch[1] ?? "";
+        const openAttr = /(?:^|\s)open(?:\s*=\s*(?:"(?:true|open|)"|'(?:true|open|)'|true|open))?(?:\s|$)/i.test(
+          attrs,
+        );
+        tokens.push({
+          kind: "open",
+          start: i,
+          end: i + openMatch[0].length,
+          openAttr,
+        });
+        i += openMatch[0].length;
+        continue;
+      }
+      const closeMatch = rest.match(/^<\/details\s*>/i);
+      if (closeMatch) {
+        tokens.push({
+          kind: "close",
+          start: i,
+          end: i + closeMatch[0].length,
+          openAttr: false,
+        });
+        i += closeMatch[0].length;
+        continue;
+      }
+    }
+    i++;
+  }
+  return tokens;
+}
+
+export function hasDetailsTags(md: string): boolean {
+  const tokens = findDetailsTokensOutsideCode(md);
+  return tokens.some((t) => t.kind === "open");
+}
+
+function splitDetailsRecursive(
+  src: string,
+  tokens: readonly DetailsToken[],
+  tStart: number,
+  tEnd: number,
+  sStart: number,
+  sEnd: number,
+  counter: { next: number },
+): MarkdownSegment[] {
+  const out: MarkdownSegment[] = [];
+  const pushMarkdown = (from: number, to: number) => {
+    const chunk = src.slice(from, to);
+    if (chunk.trim()) {
+      out.push({ kind: "markdown", source: chunk });
+    }
+  };
+
+  let cursor = sStart;
+  let idx = tStart;
+
+  while (idx < tEnd) {
+    const tok = tokens[idx];
+    if (tok.kind !== "open") {
+      idx++;
+      continue;
+    }
+
+    if (tok.start > cursor) {
+      pushMarkdown(cursor, tok.start);
+    }
+
+    // Find matching </details> token.
+    let depth = 1;
+    let closeIdx = idx + 1;
+    while (closeIdx < tEnd && depth > 0) {
+      if (tokens[closeIdx].kind === "open") depth++;
+      else depth--;
+      if (depth === 0) break;
+      closeIdx++;
+    }
+
+    const innerStart = tok.end;
+    const innerEnd = closeIdx < tEnd ? tokens[closeIdx].start : sEnd;
+    const blockEnd = closeIdx < tEnd ? tokens[closeIdx].end : sEnd;
+
+    // Extract optional <summary>...</summary> near the start of inner content (before first nested token).
+    const firstChildStart = closeIdx > idx + 1 ? tokens[idx + 1].start : innerEnd;
+    const headSlice = src.slice(innerStart, firstChildStart);
+    const summaryMatch = headSlice.match(/^\s*<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i);
+
+    let summary = "Details";
+    let bodyStart = innerStart;
+    if (summaryMatch) {
+      const cleaned = cleanSummaryHtml(summaryMatch[1]);
+      if (cleaned) summary = cleaned;
+      bodyStart = innerStart + summaryMatch[0].length;
+    }
+
+    const id = `d${counter.next++}`;
+    const children = splitDetailsRecursive(
+      src,
+      tokens,
+      idx + 1,
+      closeIdx < tEnd ? closeIdx : tEnd,
+      bodyStart,
+      innerEnd,
+      counter,
+    );
+
+    out.push({
+      kind: "details",
+      id,
+      summary,
+      open: tok.openAttr,
+      children,
+    });
+
+    cursor = blockEnd;
+    idx = closeIdx < tEnd ? closeIdx + 1 : tEnd;
+  }
+
+  if (cursor < sEnd) {
+    pushMarkdown(cursor, sEnd);
+  }
+  return out;
+}
+
+export function parseMarkdownDetailsSegments(md: string): MarkdownSegment[] {
+  const tokens = findDetailsTokensOutsideCode(md);
+  if (!tokens.some((t) => t.kind === "open")) {
+    return md.trim() ? [{ kind: "markdown", source: md }] : [];
+  }
+  return splitDetailsRecursive(md, tokens, 0, tokens.length, 0, md.length, { next: 0 });
+}
+
+export function collectDetailsIds(segments: readonly MarkdownSegment[]): string[] {
+  const out: string[] = [];
+  for (const seg of segments) {
+    if (seg.kind === "details") {
+      out.push(seg.id);
+      out.push(...collectDetailsIds(seg.children));
+    }
+  }
+  return out;
+}

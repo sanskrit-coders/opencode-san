@@ -13,6 +13,7 @@ import {
   type SessionPromptsOutput,
   type UnfinishedSessionMatch,
 } from "./rpc.js";
+import { resolveVscodeOpenTarget, type ResolveVscodeWindowInput } from "./vscode.js";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const RUST_BIN = path.join(
@@ -266,6 +267,10 @@ export default Plugin.define({
           model: `${model.providerID}/${model.id}`,
           matches,
         };
+      },
+      resolveVscodeWindow: async (input) => {
+        const req = input as ResolveVscodeWindowInput;
+        return resolveVscodeOpenTarget(req.targetPath);
       },
     });
 
