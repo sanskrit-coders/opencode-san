@@ -2,9 +2,83 @@ use opencode_san_core::{
     get_default_paths, CandidatesInput, SearchSessionsInput, SessionPromptsInput,
     SessionPromptsOutput, SessionSearchIndex,
 };
+use serde::Deserialize;
 use std::env;
-use std::io::{self, Read};
+use std::io::{self, BufRead, Read, Write};
 use std::process;
+
+#[derive(Deserialize)]
+struct WorkerReq {
+    cmd: String,
+    #[serde(default)]
+    force: bool,
+    input: Option<serde_json::Value>,
+}
+
+fn handle_worker_req(index: &mut SessionSearchIndex, req: WorkerReq) -> Result<serde_json::Value, String> {
+    match req.cmd.as_str() {
+        "sync" => {
+            let out = index.sync(req.force).map_err(|e| format!("sync error: {e}"))?;
+            serde_json::to_value(out).map_err(|e| e.to_string())
+        }
+        "search" => {
+            let input: SearchSessionsInput = match req.input {
+                Some(v) => serde_json::from_value(v).map_err(|e| format!("invalid search JSON: {e}"))?,
+                None => SearchSessionsInput::default(),
+            };
+            let out = index.search(&input).map_err(|e| format!("search error: {e}"))?;
+            serde_json::to_value(out).map_err(|e| e.to_string())
+        }
+        "prompts" => {
+            let input: SessionPromptsInput = match req.input {
+                Some(v) => serde_json::from_value(v).map_err(|e| format!("invalid prompts JSON: {e}"))?,
+                None => return Err("missing prompts input".to_string()),
+            };
+            let prompts = index
+                .get_session_prompts(&input.session_id)
+                .map_err(|e| format!("prompts error: {e}"))?;
+            serde_json::to_value(SessionPromptsOutput {
+                session_id: input.session_id,
+                prompts,
+            })
+            .map_err(|e| e.to_string())
+        }
+        "candidates" => {
+            let input: CandidatesInput = match req.input {
+                Some(v) => serde_json::from_value(v).map_err(|e| format!("invalid candidates JSON: {e}"))?,
+                None => CandidatesInput::default(),
+            };
+            let list = index
+                .candidates(&input)
+                .map_err(|e| format!("candidates error: {e}"))?;
+            serde_json::to_value(list).map_err(|e| e.to_string())
+        }
+        other => Err(format!("Unknown worker command: {other}")),
+    }
+}
+
+fn run_worker(index: &mut SessionSearchIndex) {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+    for line_res in stdin.lock().lines() {
+        let Ok(line) = line_res else { break };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let resp = match serde_json::from_str::<WorkerReq>(trimmed) {
+            Ok(req) => match handle_worker_req(index, req) {
+                Ok(data) => serde_json::json!({ "ok": true, "data": data }),
+                Err(err) => serde_json::json!({ "ok": false, "error": err }),
+            },
+            Err(e) => serde_json::json!({ "ok": false, "error": format!("invalid worker request: {e}") }),
+        };
+        if writeln!(out, "{resp}").is_err() || out.flush().is_err() {
+            break;
+        }
+    }
+}
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -23,6 +97,9 @@ fn main() {
     };
 
     match args[0].as_str() {
+        "worker" => {
+            run_worker(&mut index);
+        }
         "sync" => {
             let force = args.iter().any(|a| a == "--force");
             match index.sync(force) {

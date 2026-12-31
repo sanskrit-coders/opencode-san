@@ -1221,32 +1221,33 @@ function findDetailsTokensOutsideCode(src: string): DetailsToken[] {
     }
 
     if (ch === "<") {
-      const rest = src.slice(i);
-      const openMatch = rest.match(/^<details(?:\s+([^>]*))?>/i);
-      if (openMatch) {
-        const attrs = openMatch[1] ?? "";
-        const openAttr = /(?:^|\s)open(?:\s*=\s*(?:"(?:true|open|)"|'(?:true|open|)'|true|open))?(?:\s|$)/i.test(
-          attrs,
-        );
-        tokens.push({
-          kind: "open",
-          start: i,
-          end: i + openMatch[0].length,
-          openAttr,
-        });
-        i += openMatch[0].length;
-        continue;
-      }
-      const closeMatch = rest.match(/^<\/details\s*>/i);
-      if (closeMatch) {
-        tokens.push({
-          kind: "close",
-          start: i,
-          end: i + closeMatch[0].length,
-          openAttr: false,
-        });
-        i += closeMatch[0].length;
-        continue;
+      const next = src.charCodeAt(i + 1);
+      // Fast reject unless `<d` / `<D` or `</`
+      if (next === 100 || next === 68) {
+        const gt = src.indexOf(">", i + 8);
+        if (gt > i && src.slice(i, i + 8).toLowerCase() === "<details") {
+          const after = src.charCodeAt(i + 8);
+          if (after === 62 || after === 32 || after === 9 || after === 10 || after === 13) {
+            const attrs = src.slice(i + 8, gt);
+            const openAttr = /(?:^|\s)open(?:\s*=\s*(?:"(?:true|open|)"|'(?:true|open|)'|true|open))?(?:\s|$)/i.test(
+              attrs,
+            );
+            tokens.push({ kind: "open", start: i, end: gt + 1, openAttr });
+            i = gt + 1;
+            continue;
+          }
+        }
+      } else if (next === 47) {
+        const gt = src.indexOf(">", i + 9);
+        if (
+          gt > i &&
+          src.slice(i, i + 9).toLowerCase() === "</details" &&
+          src.slice(i + 9, gt).trim() === ""
+        ) {
+          tokens.push({ kind: "close", start: i, end: gt + 1, openAttr: false });
+          i = gt + 1;
+          continue;
+        }
       }
     }
     i++;

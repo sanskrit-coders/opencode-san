@@ -68,37 +68,103 @@ async function ensureCoreBuilt(): Promise<void> {
   return buildPromise;
 }
 
+interface CoreWorker {
+  readonly proc: ReturnType<typeof Bun.spawn>;
+  readonly reader: ReadableStreamDefaultReader<Uint8Array>;
+  buffer: string;
+  closed: boolean;
+}
+
+let worker: CoreWorker | null = null;
+const workerDecoder = new TextDecoder();
+
+function closeWorker() {
+  if (!worker) return;
+  const cur = worker;
+  worker = null;
+  cur.closed = true;
+  try {
+    void cur.reader.cancel();
+  } catch {
+    // Ignore reader cancel errors.
+  }
+  try {
+    cur.proc.kill();
+  } catch {
+    // Ignore if already exited.
+  }
+}
+
+async function getWorker(): Promise<CoreWorker> {
+  if (worker && !worker.closed) return worker;
+  await ensureCoreBuilt();
+  const proc = Bun.spawn([RUST_BIN, "worker"], {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const stdoutStream = proc.stdout as ReadableStream<Uint8Array>;
+  const w: CoreWorker = {
+    proc,
+    reader: stdoutStream.getReader(),
+    buffer: "",
+    closed: false,
+  };
+  void proc.exited.then(() => {
+    w.closed = true;
+    if (worker === w) worker = null;
+  });
+  worker = w;
+  return w;
+}
+
+async function readWorkerLine(w: CoreWorker): Promise<string> {
+  while (true) {
+    const nl = w.buffer.indexOf("\n");
+    if (nl >= 0) {
+      const line = w.buffer.slice(0, nl);
+      w.buffer = w.buffer.slice(nl + 1);
+      return line;
+    }
+    const { done, value } = await w.reader.read();
+    if (done) {
+      throw new Error("opencode-san-core worker exited unexpectedly");
+    }
+    w.buffer += workerDecoder.decode(value, { stream: true });
+  }
+}
+
 async function runCore<T>(args: string[], stdinJson?: unknown, signal?: AbortSignal): Promise<T> {
   const exec = async (): Promise<T> => {
-    await ensureCoreBuilt();
-    const proc = Bun.spawn([RUST_BIN, ...args], {
-      stdin: stdinJson !== undefined ? new TextEncoder().encode(JSON.stringify(stdinJson)) : "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-
-    const onAbort = () => {
-      try {
-        proc.kill();
-      } catch {
-        // Ignore if already exited.
-      }
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-
-    try {
-      const [stdout, stderr, code] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-        proc.exited,
-      ]);
-      if (code !== 0) {
-        throw new Error(`opencode-san-core exited with ${code}: ${stderr.trim() || stdout.trim()}`);
-      }
-      return JSON.parse(stdout) as T;
-    } finally {
-      signal?.removeEventListener("abort", onAbort);
+    if (signal?.aborted) {
+      throw new Error("Aborted");
     }
+    const cmd = args[0] ?? "";
+    const force = args.includes("--force");
+    const reqPayload =
+      cmd === "sync"
+        ? { cmd: "sync", force }
+        : { cmd, ...(stdinJson !== undefined ? { input: stdinJson } : {}) };
+    const lineIn = `${JSON.stringify(reqPayload)}\n`;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const w = await getWorker();
+      try {
+        const sink = w.proc.stdin as { write: (s: string) => unknown; flush?: () => unknown };
+        sink.write(lineIn);
+        sink.flush?.();
+        const lineOut = await readWorkerLine(w);
+        const parsed = JSON.parse(lineOut) as { ok: boolean; data?: T; error?: string };
+        if (!parsed.ok) {
+          throw new Error(parsed.error || `opencode-san-core ${cmd} failed`);
+        }
+        return parsed.data as T;
+      } catch (err) {
+        closeWorker();
+        if (attempt === 1) throw err;
+      }
+    }
+    throw new Error("opencode-san-core worker unreachable");
   };
 
   const next = queue.then(exec, exec);
@@ -298,6 +364,7 @@ export default Plugin.define({
 
     return async () => {
       controller.abort();
+      closeWorker();
       await rpcReg.dispose();
     };
   },

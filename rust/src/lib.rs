@@ -407,6 +407,29 @@ impl SessionSearchIndex {
         })
     }
 
+    fn source_db_stamp(&self) -> String {
+        use std::time::UNIX_EPOCH;
+        let file_sig = |p: &Path| -> String {
+            match fs::metadata(p) {
+                Ok(m) => {
+                    let mtime = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    format!("{}:{}", m.len(), mtime)
+                }
+                Err(_) => "missing".to_string(),
+            }
+        };
+        let main_p = self.paths.source_db_path.as_path();
+        let mut wal_os = main_p.as_os_str().to_os_string();
+        wal_os.push("-wal");
+        let wal_p = PathBuf::from(wal_os);
+        format!("{}|{}", file_sig(main_p), file_sig(&wal_p))
+    }
+
     pub fn sync(&mut self, force: bool) -> rusqlite::Result<RefreshIndexOutput> {
         let last_sync_at: i64 = self
             .get_meta("last_sync_at")?
@@ -414,6 +437,10 @@ impl SessionSearchIndex {
             .unwrap_or(0);
         let now = now_ms();
         if !force && now - last_sync_at < 5000 {
+            return self.counts(0);
+        }
+        let stamp = self.source_db_stamp();
+        if !force && self.get_meta("last_source_stamp")?.as_deref() == Some(stamp.as_str()) {
             return self.counts(0);
         }
 
@@ -709,6 +736,10 @@ impl SessionSearchIndex {
             tx.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_sync_at', ?)",
                 [finished_at.to_string()],
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_source_stamp', ?)",
+                [stamp],
             )?;
             tx.commit()?;
         }
